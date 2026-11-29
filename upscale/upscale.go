@@ -74,6 +74,7 @@ type planes struct {
 	w, h, stride int
 	r, g, b, l   []float32
 	a            []float32 // nil when the image is opaque
+	tapOff       [12]int   // buffer offsets of the 12 EASU taps from "f"
 }
 
 func (p *planes) at(x, y int) int { return (y+padLo)*p.stride + x + padLo }
@@ -109,6 +110,9 @@ func newPlanes(w, h int, alpha bool) *planes {
 	n := p.stride * (h + padLo + padHi)
 	buf := make([]float32, 4*n)
 	p.r, p.g, p.b, p.l = buf[:n:n], buf[n:2*n:2*n], buf[2*n:3*n:3*n], buf[3*n:]
+	for k := range p.tapOff {
+		p.tapOff[k] = int(tapDY[k])*p.stride + int(tapDX[k])
+	}
 	if alpha {
 		p.a = make([]float32, n)
 	}
@@ -265,17 +269,17 @@ func Upscale(src image.Image, w, h int, opt *Options) (*image.RGBA, error) {
 	run(p, w, h, opt.Sharpness, func(y int, r, g, b, a []float32) {
 		o := dst.PixOffset(0, y)
 		d := dst.Pix[o : o+4*w : o+4*w]
-		for x := 0; x < w; x++ {
-			d[4*x], d[4*x+1], d[4*x+2] = q8(r[x]), q8(g[x]), q8(b[x])
-			d[4*x+3] = 255
-			if a != nil {
-				al := q8(a[x])
-				d[4*x+3] = al
-				f := float32(al) * (1.0 / 255)
-				d[4*x] = q8(r[x] * f)
-				d[4*x+1] = q8(g[x] * f)
-				d[4*x+2] = q8(b[x] * f)
+		if a == nil {
+			r, g, b = r[:w], g[:w], b[:w]
+			for x := range r {
+				d[4*x], d[4*x+1], d[4*x+2], d[4*x+3] = q8(r[x]), q8(g[x]), q8(b[x]), 255
 			}
+			return
+		}
+		for x := 0; x < w; x++ {
+			al := q8(a[x])
+			f := float32(al) * (1.0 / 255)
+			d[4*x], d[4*x+1], d[4*x+2], d[4*x+3] = q8(r[x]*f), q8(g[x]*f), q8(b[x]*f), al
 		}
 	})
 	return dst, nil
@@ -283,11 +287,10 @@ func Upscale(src image.Image, w, h int, opt *Options) (*image.RGBA, error) {
 
 // q8 quantises a 0..1 value to 8 bits with round-to-nearest.
 func q8(v float32) uint8 {
+	// max/min of the builtin are NaN-propagating, so test NaN first via
+	// the comparison form: !(v > 0) is true for NaN.
 	if !(v > 0) {
 		return 0
 	}
-	if v >= 1 {
-		return 255
-	}
-	return uint8(v*255 + 0.5)
+	return uint8(min(v*255+0.5, 255))
 }

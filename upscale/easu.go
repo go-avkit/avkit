@@ -57,6 +57,13 @@ func easuTap(offx, offy, dirx, diry, lx, ly, lob, clp float32) float32 {
 	return wB * wA
 }
 
+// Tap offsets from "f", in the reference's accumulation order:
+// b c i j f e k l h g o n.
+var (
+	tapDX = [12]float32{0, 1, -1, 0, 0, -1, 1, 2, 2, 1, 1, 0}
+	tapDY = [12]float32{-1, -1, 1, 1, 0, 0, 1, 1, 0, 0, 2, 2}
+)
+
 // easuPixel evaluates EASU for the output pixel whose "f" tap is at buffer
 // index base, with fractional position (ppx, ppy).
 func easuPixel(p *planes, base int, ppx, ppy float32) (outR, outG, outB float32) {
@@ -96,19 +103,13 @@ func easuPixel(p *planes, base int, ppx, ppy float32) (outR, outG, outB float32)
 	lob := 0.5 + ((1.0/4.0-0.04)-0.5)*ln
 	clp := rcpLo(lob)
 
-	taps := [12]struct {
-		i      int
-		dx, dy float32
-	}{
-		{iB, 0, -1}, {iC, 1, -1}, {iI, -1, 1}, {iJ, 0, 1}, {iF, 0, 0}, {iE, -1, 0},
-		{iK, 1, 1}, {iL, 2, 1}, {iH, 2, 0}, {iG, 1, 0}, {iO, 1, 2}, {iN, 0, 2},
-	}
 	var aR, aG, aB, aW float32
-	for _, t := range taps {
-		w := easuTap(t.dx-ppx, t.dy-ppy, dirX, dirY, lx, ly, lob, clp)
-		aR += p.r[t.i] * w
-		aG += p.g[t.i] * w
-		aB += p.b[t.i] * w
+	for k := range tapDX {
+		i := base + p.tapOff[k]
+		w := easuTap(tapDX[k]-ppx, tapDY[k]-ppy, dirX, dirY, lx, ly, lob, clp)
+		aR += p.r[i] * w
+		aG += p.g[i] * w
+		aB += p.b[i] * w
 		aW += w
 	}
 	rcp := 1 / aW
