@@ -116,10 +116,12 @@ const vecSlack = 64
 func newPlanes(w, h int, alpha bool) *planes {
 	p := &planes{w: w, h: h, stride: w + padLo + padHi}
 	n := p.stride * (h + padLo + padHi)
-	// The luma plane keeps vecSlack spare floats past its end (in its capacity),
-	// so that a vector load starting on the last pixels stays inside the buffer.
-	buf := make([]float32, 4*n+vecSlack)
-	p.r, p.g, p.b, p.l = buf[:n:n], buf[n:2*n:2*n], buf[2*n:3*n:3*n], buf[3*n:4*n]
+	// Each colour plane keeps vecSlack spare floats past its end (in its
+	// capacity, reached by reslicing to cap), so that a vector load starting on
+	// the last pixels stays inside the buffer.
+	m := n + vecSlack
+	buf := make([]float32, 4*m)
+	p.r, p.g, p.b, p.l = buf[:n:m], buf[m:m+n:2*m], buf[2*m:2*m+n:3*m], buf[3*m:3*m+n:4*m]
 	for k := range p.tapOff {
 		p.tapOff[k] = int(tapDY[k])*p.stride + int(tapDX[k])
 	}

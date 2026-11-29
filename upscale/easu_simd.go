@@ -95,9 +95,13 @@ type easuVec struct {
 	ppx     []float32 // fractional position per output column (padded)
 	ring    [4]bandRow
 	sa      [3][]float32 // analysis of the source row being filled, index x+1
+	gather  func(s *bandRow, o int)
+	lerp    func(s *bandRow)
 }
 
-func newEasuVec(p *planes, ax axis, ow int) easuRower {
+func newEasuVec(p *planes, ax axis, ow int) easuRower { return newEasuState(p, ax, ow).row }
+
+func newEasuState(p *planes, ax axis, ow int) *easuVec {
 	n := bc(0).Len()
 	e := &easuVec{p: p, ow: ow, n: n, owp: (ow + n - 1) / n * n}
 	e.fx, e.ppx = make([]int32, e.owp), make([]float32, e.owp)
@@ -117,11 +121,18 @@ func newEasuVec(p *planes, ax axis, ow int) easuRower {
 			e.ring[i].an[a], buf = buf[:e.owp:e.owp], buf[e.owp:]
 		}
 	}
-	sbuf := make([]float32, 3*(p.w+2+n))
+	sl := p.w + 2 + n + vecSlack // analysis row, with slack for 32-float window loads
+	sbuf := make([]float32, 3*sl)
 	for a := range e.sa {
-		e.sa[a], sbuf = sbuf[:p.w+2+n:p.w+2+n], sbuf[p.w+2+n:]
+		e.sa[a], sbuf = sbuf[:sl:sl], sbuf[sl:]
 	}
-	return e.row
+	e.gather, e.lerp = e.gatherScalar, e.lerpScalar
+	if newPermGather != nil {
+		if g, l := newPermGather(e); g != nil {
+			e.gather, e.lerp = g, l
+		}
+	}
+	return e
 }
 
 // analyse computes the EASU analysis of every source pixel of row y, for the
@@ -138,11 +149,10 @@ func (e *easuVec) analyse(y int) {
 	}
 }
 
-// fill expands source row y into s.
-func (e *easuVec) fill(s *bandRow, y int) {
-	s.y = y
+// gatherScalar expands the colour taps of the source row at buffer offset o
+// into s, one element at a time.
+func (e *easuVec) gatherScalar(s *bandRow, o int) {
 	p := e.p
-	o := p.at(0, y)
 	for c, src := range [nCh][]float32{p.r, p.g, p.b} {
 		c0, c1, c2, c3 := s.col[c][0], s.col[c][1], s.col[c][2], s.col[c][3]
 		for ox, f := range e.fx {
@@ -150,10 +160,26 @@ func (e *easuVec) fill(s *bandRow, y int) {
 			c0[ox], c1[ox], c2[ox], c3[ox] = src[i-1], src[i], src[i+1], src[i+2]
 		}
 	}
+}
+
+// newPermGather, when set (easu_perm_amd64.go), returns a faster gather for
+// this frame's column table, or nil when the hardware or the table does not fit.
+var newPermGather func(e *easuVec) (gather func(s *bandRow, o int), lerp func(s *bandRow))
+
+// fill expands source row y into s.
+func (e *easuVec) fill(s *bandRow, y int) {
+	s.y = y
+	p := e.p
+	e.gather(s, p.at(0, y))
 	if y < -1 || y > p.h { // never the f or j row of an output pixel
 		return
 	}
 	e.analyse(y)
+	e.lerp(s)
+}
+
+// lerpScalar interpolates the analysis of the source row in x into s.an.
+func (e *easuVec) lerpScalar(s *bandRow) {
 	for a, sa := range e.sa {
 		an := s.an[a]
 		for ox, f := range e.fx {
