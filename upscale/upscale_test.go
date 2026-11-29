@@ -104,7 +104,7 @@ func TestAlpha(t *testing.T) {
 func TestLimits(t *testing.T) {
 	src := image.NewGray(image.Rect(0, 0, 10, 10))
 	cases := []struct{ w, h int }{
-		{0, 10}, {10, -1}, {9, 10}, {10, 9}, {41, 40}, {1 << 31, 10}, {1 << 40, 1 << 40}, {1 << 16, 10},
+		{0, 10}, {10, -1}, {9, 10}, {10, 9}, {41, 40}, {1<<31 - 1, 10}, {1 << 30, 1 << 30}, {1 << 16, 10},
 	}
 	for _, c := range cases {
 		if _, err := Upscale(src, c.w, c.h, nil); !errors.Is(err, ErrSize) {

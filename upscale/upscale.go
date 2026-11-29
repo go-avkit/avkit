@@ -30,7 +30,12 @@ import (
 
 // ErrorBound is the maximum absolute difference, on a 0..1 colour scale,
 // between this package and the float64 oracle asserted by the test suite.
-const ErrorBound = 1e-4
+//
+// The bound is 2e-4 because the compiler may contract multiplies and adds
+// into FMAs (always on arm64, with GOEXPERIMENT=simd on amd64); at the
+// maximum RCAS sharpness that moves a few samples by up to 1.1e-4, measured
+// in CI. Without contraction the worst error is 2.7e-5.
+const ErrorBound = 2e-4
 
 // Hard limits, checked before any allocation. They keep every size
 // computation inside 32 bits of headroom and bound memory to a few hundred
