@@ -14,12 +14,17 @@
 // Accuracy contract: against a float64 transliteration of the reference
 // (package fsrref, which applies the same bit-level approximations)
 // the float32 pipeline stays within ErrorBound of the exact result, on a
-// 0..1 colour scale, on the corpus of TestOracle. It does not hold everywhere:
-// on noise of at most 3 levels of 255, about 0.9 % of the samples are outside
-// it, by up to 4.7e-3 (TestOracleLowContrast), which EASU's clamp to the four
-// nearest pixels keeps under the local colour range. The cause is not
-// established; a comparison of the reference flipping under rounding (a
-// clamp, a min/max, the "direction is zero" test) is one known mechanism.
+// 0..1 colour scale, on the corpus of TestOracle, and on every sample whose
+// edge analysis is well conditioned. It is not a bound on every input: EASU
+// measures an edge by |d-b| / max(|d-c|, |c-b|) on the lumas of three
+// neighbours, which is 0/0 where different colours share a luma, and the
+// reference defines no answer there; each precision answers with its rounding
+// noise (the oracle's 7e-9, this package's exact 0 or 6e-8). On noise of at
+// most 3 levels of 255, 3.6 % of the samples have such a neighbourhood and
+// 0.9 % differ by more than ErrorBound, by up to 4.7e-3 (TestOracleLowContrast;
+// since v0.21.0, every path, as in the reference's own float32). There the
+// stated bound is ErrorBound plus the range of the four nearest source
+// colours, which EASU's final clamp enforces.
 // The position of an output pixel in the source is computed in integers, by
 // this package and by fsrref alike: in floats it falls on an integer whenever
 // the two sizes, reduced, are both odd (640 to 1920), and a float32 and a

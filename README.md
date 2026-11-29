@@ -1412,9 +1412,15 @@ Accuracy: against a float64 transliteration of the reference (same integer-trick
 approximations, public as `upscale/fsrref`), the float32 pipeline stays within
 `ErrorBound` = 2e-4 on a 0..1 scale on the corpus of `TestOracle` (measured
 5.7e-6 at worst over 662 520 samples on arm64, scalar and NEON). The bound does
-not hold everywhere: on noise of at most 3 levels of 255, about 0.9 % of the
-samples are outside it, by up to 4.7e-3, under the local colour range
-(`TestOracleLowContrast`; the cause is not established). Since v0.25.0 the
+not hold everywhere. EASU measures an edge as |d-b| / max(|d-c|, |c-b|) on the
+lumas of three neighbours, which is 0/0 where different colours share a luma,
+and the reference defines no answer there: each precision answers with its
+rounding noise. On noise of at most 3 levels of 255, 3.6 % of the samples have
+such a neighbourhood and 0.9 % differ from the oracle by more than the bound,
+by up to 4.7e-3 (since v0.21.0, on every path). The stated contract is
+`ErrorBound` on every sample whose analysis is well conditioned (1.13 million
+measured, worst 3.4e-5), and `ErrorBound` plus the range of the four nearest
+source colours on any sample (`TestOracleLowContrast`). Since v0.25.0 the
 position of an output pixel in the source is computed in integers, in the
 package and in the oracle: computed in floats it fell on an integer for ratios
 such as 640 to 1920, where float32 and float64 floors chose footprints one
