@@ -40,6 +40,16 @@ and its speed is up to 3.6x. A library cannot set the experiment for its importe
 GOEXPERIMENT=simd go build ./...
 ```
 
+Profile-guided optimization adds about 3 to 6 % on top, again with byte-identical
+output. avkit ships no program, so there is no profile to ship: Go applies
+`default.pgo` only to the main package being built, so keep one next to your own
+`main`. Record it from your program on representative input (`runtime/pprof`, or
+`go test -cpuprofile` for a harness that encodes), merge several with
+`go tool pprof -proto a.prof b.prof > default.pgo`, and `go build` picks it up.
+At 720p good `CPUUsed` 4, a profile trained on one clip gained 3.2 to 4.0 % on
+clips it had not seen (a second UI sequence, a scrolling text screen, two panned
+photographs, a 1366x768 UI), against a 1 % spread between two identical binaries.
+
 ### Why `ConformHVC1` is there
 
 An HEVC track in an MP4 may declare itself `hev1` or `hvc1`. The two differ in
