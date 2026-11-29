@@ -55,13 +55,21 @@ func rcasRow(w, lo, hi int, sharp float32, ur, ug, ub, mr, mg, mb, dr, dg, db, o
 // The row kernels: scalar here, replaced by the vector ones at init under
 // GOEXPERIMENT=simd (easu_simd.go) when the hardware vector fits.
 var (
-	easuRowFn = easuRowScalar
+	newEasuFn = newEasuScalar
 	rcasRowFn = rcasRowScalar
 )
 
-func easuRowScalar(p *planes, ax axis, fy int, py float32, ow int, dr, dg, db []float32) {
-	for ox := 0; ox < ow; ox++ {
-		dr[ox], dg[ox], db[ox] = easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
+// easuRower computes one output row of EASU: the pixels 0..ow-1, whose "f"
+// taps are at source row fy, fractional row position py. One is made per
+// frame, so a vector implementation may keep per-frame tables and cache
+// per-source-row work across output rows.
+type easuRower func(fy int, py float32, dr, dg, db []float32)
+
+func newEasuScalar(p *planes, ax axis, ow int) easuRower {
+	return func(fy int, py float32, dr, dg, db []float32) {
+		for ox := 0; ox < ow; ox++ {
+			dr[ox], dg[ox], db[ox] = easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
+		}
 	}
 }
 
@@ -90,8 +98,9 @@ func run(p *planes, ow, oh int, sharp float32, emit func(y int, r, g, b, a []flo
 	if p.a != nil {
 		alpha = make([]float32, ow)
 	}
+	easu := newEasuFn(p, ax, ow)
 	easuRow := func(oy int, dst rowBuf) {
-		easuRowFn(p, ax, int(ay.fp[oy]), ay.pp[oy], ow, dst.r, dst.g, dst.b)
+		easu(int(ay.fp[oy]), ay.pp[oy], dst.r, dst.g, dst.b)
 	}
 	// Bilinear alpha at the same sample position as the colour.
 	alphaFor := func(oy int) []float32 {
