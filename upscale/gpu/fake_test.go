@@ -165,8 +165,9 @@ func TestFakeFailures(t *testing.T) {
 		t.Fatal("kernels ran after a failed setup")
 	}
 	f.setupErr = nil
-	if err := s.Upscale(dst, src); err != nil || f.setups != 2 || f.runs != 1 {
-		t.Fatalf("after a failed setup the next frame sets up again: err %v, setups %d, runs %d", err, f.setups, f.runs)
+	refuses(t, "frame after a failed setup", nil, func() error { return s.Upscale(dst, src) })
+	if f.setups != 2 || f.runs != 1 {
+		t.Fatalf("after a failed setup the next frame sets up again: setups %d, runs %d", f.setups, f.runs)
 	}
 	f.runErr = boom
 	if err := s.Upscale(dst, src); !errors.Is(err, boom) {
