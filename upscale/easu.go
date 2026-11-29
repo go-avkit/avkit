@@ -3,7 +3,11 @@ package upscale
 // Port of FsrEasuF (ffx_fsr1.h, 32-bit float path), Copyright (c) 2021
 // Advanced Micro Devices, Inc., MIT licence (LICENSE-FSR1.txt).
 
-import "math"
+import (
+	"math"
+
+	"github.com/go-avkit/avkit/upscale/fsrref"
+)
 
 // FSR's integer-trick approximations (ffx_a.h, APrxLoRcpF1 and friends).
 func rcpLo(a float32) float32 {
@@ -140,15 +144,11 @@ type axis struct {
 }
 
 func newAxis(in, out int) axis {
-	rcp := float32(1) / float32(out)
-	scale := float32(in) * rcp
-	off := 0.5*float32(in)*rcp - 0.5
 	a := axis{fp: make([]int32, out), pp: make([]float32, out)}
 	for i := range a.fp {
-		pp := float32(i)*scale + off
-		fp := float32(math.Floor(float64(pp)))
+		fp, num, den := fsrref.Phase(in, out, i)
 		a.fp[i] = int32(fp)
-		a.pp[i] = pp - fp
+		a.pp[i] = float32(num) / float32(den)
 	}
 	return a
 }

@@ -14,9 +14,16 @@
 // Accuracy contract: against a float64 transliteration of the reference
 // (package fsrref, which applies the same bit-level approximations)
 // the float32 pipeline stays within ErrorBound of the exact result, on a
-// 0..1 colour scale, except for the measure-zero set of pixels where a
-// comparison in the reference (a clamp, a min/max, the "direction is zero"
-// test) flips under rounding; those are bounded by the local colour range.
+// 0..1 colour scale, on the corpus of TestOracle. It does not hold everywhere:
+// on noise of at most 3 levels of 255, about 0.9 % of the samples are outside
+// it, by up to 4.7e-3 (TestOracleLowContrast), which EASU's clamp to the four
+// nearest pixels keeps under the local colour range. The cause is not
+// established; a comparison of the reference flipping under rounding (a
+// clamp, a min/max, the "direction is zero" test) is one known mechanism.
+// The position of an output pixel in the source is computed in integers, by
+// this package and by fsrref alike: in floats it falls on an integer whenever
+// the two sizes, reduced, are both odd (640 to 1920), and a float32 and a
+// float64 floor then pick different footprints.
 // FSR operates on gamma-encoded RGB; no colour-space conversion is done
 // other than the JFIF YCbCr to RGB conversion of the Go standard library.
 //
@@ -45,8 +52,9 @@ import (
 const ErrorBound = 2e-4
 
 // Hard limits, checked before any allocation. They keep every size
-// computation inside 32 bits of headroom and bound memory to a few hundred
-// megabytes at the limit.
+// computation inside 32 bits of headroom and bound memory: at the limit,
+// about 0.5 GB of source planes, 0.5 GB of output and, per worker, the rows
+// counted at MaxWorkers (0.7 GB for 64 workers at the widest output).
 const (
 	MaxSourcePixels = 1 << 25 // 33.5 Mpx (8192 x 4096)
 	MaxOutputPixels = 1 << 27 // 134 Mpx (16384 x 8192)
@@ -63,6 +71,7 @@ var (
 	ErrNilImage = errors.New("upscale: nil image")
 	ErrSize     = errors.New("upscale: invalid size")
 	ErrSharp    = errors.New("upscale: invalid sharpness")
+	ErrDst      = errors.New("upscale: destination buffer does not hold its rectangle")
 )
 
 // Options configures Upscale.
@@ -414,8 +423,15 @@ func (s *Scaler) Upscale(dst *image.RGBA, src image.Image) error {
 	if src == nil || dst == nil {
 		return ErrNilImage
 	}
-	if err := s.check(src, dst.Rect.Dx(), dst.Rect.Dy()); err != nil {
+	ow, oh := dst.Rect.Dx(), dst.Rect.Dy()
+	if err := s.check(src, ow, oh); err != nil {
 		return err
+	}
+	// A hand-built dst may state a rectangle its buffer does not hold, or a
+	// stride under a row: the bands would write outside it, or over one
+	// another, from goroutines whose panic nobody can recover.
+	if dst.Stride < 4*ow || int64(len(dst.Pix)) < int64(oh-1)*int64(dst.Stride)+int64(4*ow) {
+		return ErrDst
 	}
 	s.upscale(dst, src)
 	return nil

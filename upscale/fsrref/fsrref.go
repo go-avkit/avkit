@@ -60,16 +60,27 @@ func easuSet(dir *[2]float64, ln *float64, w float64, a, b, c, d, e float64) {
 	*ln += lenY * w
 }
 
+// Phase is the position in a source axis of in samples of output sample i of
+// out: (i+0.5)*in/out - 0.5, as its floor f and its fraction num/den, with
+// 0 <= num < den. It is exact, in integers. The reference computes it in
+// floats, where it lands on an integer whenever in and out, reduced, are both
+// odd, and the floor is then decided by rounding: two precisions pick
+// footprints one sample apart there, and differ by the local colour range.
+func Phase(in, out, i int) (f int, num, den int64) {
+	den = 2 * int64(out)
+	n := (2*int64(i)+1)*int64(in) - int64(out)
+	q := n / den
+	if n%den < 0 {
+		q-- // floor, not truncation: the first samples lie before the source
+	}
+	return int(q), n - q*den, den
+}
+
 // EASUPixel is FsrEasuF for the output pixel (ox, oy) of an ow x oh result.
 func EASUPixel(m *Image, ow, oh, ox, oy int) [3]float64 {
-	cx := float64(m.W) / float64(ow)
-	cy := float64(m.H) / float64(oh)
-	ppx := float64(ox)*cx + (0.5*cx - 0.5)
-	ppy := float64(oy)*cy + (0.5*cy - 0.5)
-	fx, fy := math.Floor(ppx), math.Floor(ppy)
-	ppx -= fx
-	ppy -= fy
-	X, Y := int(fx), int(fy)
+	X, nx, dx := Phase(m.W, ow, ox)
+	Y, ny, dy := Phase(m.H, oh, oy)
+	ppx, ppy := float64(nx)/float64(dx), float64(ny)/float64(dy)
 	T := func(dx, dy int) [3]float64 { return m.At(X+dx, Y+dy) }
 	b, c := T(0, -1), T(1, -1)
 	e, f, g, h := T(-1, 0), T(0, 0), T(1, 0), T(2, 0)

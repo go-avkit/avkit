@@ -1409,9 +1409,17 @@ checked before allocation (`MaxSourcePixels`, `MaxOutputPixels`,
 `MaxDimension`); downscaling is refused.
 
 Accuracy: against a float64 transliteration of the reference (same integer-trick
-approximations), the float32 pipeline stays within `ErrorBound` = 2e-4 on a 0..1
-scale (measured 2.7e-5 over 662 520 samples without FMA contraction, up to 1.1e-4
-where the compiler fuses multiply-adds).
+approximations, public as `upscale/fsrref`), the float32 pipeline stays within
+`ErrorBound` = 2e-4 on a 0..1 scale on the corpus of `TestOracle` (measured
+5.7e-6 at worst over 662 520 samples on arm64, scalar and NEON). The bound does
+not hold everywhere: on noise of at most 3 levels of 255, about 0.9 % of the
+samples are outside it, by up to 4.7e-3, under the local colour range
+(`TestOracleLowContrast`; the cause is not established). Since v0.25.0 the
+position of an output pixel in the source is computed in integers, in the
+package and in the oracle: computed in floats it fell on an integer for ratios
+such as 640 to 1920, where float32 and float64 floors chose footprints one
+pixel apart and a saturated edge differed by 0.064 (`TestPhaseTies`). Pixels at
+those positions therefore differ from v0.24.0.
 
 Quality, measured with ffmpeg 6.1.1's `psnr` and `ssim` filters. Ground truth is a
 real frame, scaled with ffmpeg `area`, downscaled by the factor, and upscaled back
@@ -1430,7 +1438,9 @@ PSNR on some.
 
 For a stream of frames, `upscale.NewScaler(opt)` returns a `Scaler` whose
 `Upscale(dst, src)` writes into an `*image.RGBA` the caller owns and, once warm,
-allocates nothing per frame. `Options.Workers` splits the frame into bands of
+allocates nothing per frame while the size, the kind and the opacity of the
+frames stay the same (a `dst` whose buffer does not hold its rectangle is
+refused with `ErrDst`). `Options.Workers` splits the frame into bands of
 rows, one goroutine each (0 = `GOMAXPROCS`, at most `MaxWorkers`); the bytes are
 those of one worker, whatever the count (`TestWorkersSameBytes`). The float64
 oracle the bound is asserted against is public, in `upscale/fsrref`.
@@ -1449,15 +1459,18 @@ comparison favours ffmpeg:
 | 8       | 4.3 to 4.6              | 0.20           |
 | 16      | 3.5 to 3.6              | 0.20           |
 
-One thread is user CPU time on a pinned core; several threads are elapsed time
-on the machine's CPUs but one core and its sibling (ffmpeg with `-threads 0
--filter_threads N` and swscale `threads=N`). On one core `upscale` was 37 at
+The `upscale` column is elapsed time per frame throughout (`go test -bench`,
+25.8 with one worker when not pinned). For ffmpeg, one thread is user CPU time
+on a pinned core; several threads are elapsed time (`-threads 0 -filter_threads
+N` and swscale `threads=N`), a difference of two runs of about 0.1 s over 300
+frames, so 0.20 is an order of magnitude, not a precise figure. Runs on several
+threads used the CPU list `0-12,14-28,30,31`. On one core `upscale` was 37 at
 v0.24.0, 55 at v0.23.0 and 82 before; the scalar build, which is the default and
 agrees with the vector one within `ErrorBound`, was 242 at v0.24.0. This release
 resolves the taps once per output row, factors the rotation out of the twelve
 tap offsets and vectorises the luma and the last pixels of an RCAS row.
 
-FSR remains 9.5 times slower than ffmpeg's lanczos on one core and about 17
+FSR remains 9.4 times slower than ffmpeg's lanczos on one core and about 17
 times on sixteen threads. We do not expect that gap to close on a CPU: a
 separable filter applies fixed taps along each axis, where EASU computes for
 every output pixel an edge direction from twelve taps, then twelve rotated,
@@ -1471,7 +1484,7 @@ rest goes has not been profiled.
 Reproduce both tables with `tools/fsrbench` (its own module; needs `ffmpeg` on the
 PATH): `go run ./tools/fsrbench quality --gt in.png --dir <workdir>`,
 `go run ./tools/fsrbench speed --core 9` and
-`go run ./tools/fsrbench speed --threads 16 --cpus <list>`; the upscale side of
+`go run ./tools/fsrbench speed --threads 16 --cpus 0-12,14-28,30,31`; the upscale side of
 the speed table is `GOEXPERIMENT=simd go test -bench 720to1080 ./upscale`.
 
 ## Guarantees
