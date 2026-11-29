@@ -160,9 +160,7 @@ func TestFakeFailures(t *testing.T) {
 	src := testRGBA("noise", 10, 10, 1)
 	boom := errors.New("boom")
 	f.setupErr = boom
-	if err := s.Upscale(dst, src); !errors.Is(err, boom) {
-		t.Fatalf("setup failure: %v", err)
-	}
+	refuses(t, "setup failure", boom, func() error { return s.Upscale(dst, src) })
 	if f.runs != 0 {
 		t.Fatal("kernels ran after a failed setup")
 	}
@@ -222,11 +220,11 @@ func TestCheckSizes(t *testing.T) {
 		{10, 10, 20, 20, ""},
 		{10, 10, 40, 40, ""},
 		{10, 10, 10, 10, ""},
-		{0, 10, 20, 20, "invalid size"},
-		{10, 0, 20, 20, "invalid size"},
-		{10, 10, 0, 20, "invalid size"},
-		{10, 10, 20, 0, "invalid size"},
-		{-1, 10, 20, 20, "invalid size"},
+		{0, 10, 20, 20, "=upscale: invalid size: 0x10 -> 20x20"},
+		{10, 0, 20, 20, "=upscale: invalid size: 10x0 -> 20x20"},
+		{10, 10, 0, 20, "=upscale: invalid size: 10x10 -> 0x20"},
+		{10, 10, 20, 0, "=upscale: invalid size: 10x10 -> 20x0"},
+		{-1, 10, 20, 20, "=upscale: invalid size: -1x10 -> 20x20"},
 		{D + 1, 1, 100, 100, "dimension above"},
 		{1, D + 1, 100, 100, "dimension above"},
 		{10000, 10, D + 1, 100, "dimension above"},
@@ -246,6 +244,12 @@ func TestCheckSizes(t *testing.T) {
 		if c.want == "" {
 			if err != nil {
 				t.Errorf("%dx%d -> %dx%d: %v, want accepted", c.sw, c.sh, c.ow, c.oh, err)
+			}
+			continue
+		}
+		if exact, ok := strings.CutPrefix(c.want, "="); ok {
+			if err == nil || err.Error() != exact {
+				t.Errorf("%dx%d -> %dx%d: %v, want %q", c.sw, c.sh, c.ow, c.oh, err, exact)
 			}
 			continue
 		}
