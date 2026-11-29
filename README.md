@@ -25,6 +25,7 @@ model, and converts the payloads each container spells differently.
 
 | Package     | What it does |
 |-------------|--------------|
+| `upscale`   | FidelityFX Super Resolution 1.0 (EASU + RCAS) for decoded frames, pure Go. |
 | `container` | Sniff and demux MP4/ISO-BMFF, Matroska/WebM and MPEG-TS — and, read whole, ADTS, MPEG audio, native FLAC, Ogg, WAV and AVI — into a unified `File`/`Track` model (kind, codec, dimensions, channels, timing); read the samples and per-track configuration of any of them, one file or (MP4, MPEG-TS) a sequence of segments; mux a fragmented or a progressive MP4, a Matroska/WebM file, or an MPEG-TS, from tracks delivered separately; carry WebVTT, SRT, TTML and 3GPP `tx3g` subtitle tracks (and PGS in Matroska), with `SubtitlesAs` converting between `tx3g` and `wvtt` in MP4; extract one audio track as an audio-only file (ADTS, MP3/MP2, FLAC, Ogg, WAV) with `NewAudioWriter` or the `AudioOutput` option; copy, cut, join, concatenate and drop tracks with `Remux`, `Cut`, `Join` and `Concat`; read and write file metadata and cover art; read, write and carry chapters (MP4 `chpl` and QuickTime chapter track, Matroska `Chapters`), cut and concatenated with their times moved; and rewrite an HEVC track's sample entry to `hvc1` with `ConformHVC1`. No re-encoding anywhere. |
 
 `vp8enc`, the pure-Go VP8/WebM writer, is faster when the final program is built
@@ -1395,6 +1396,44 @@ allocates anything for it.
   element of unknown size, or one stating more than its parent holds, is refused
   as before. Reading stays strict otherwise: `ebml-go`'s own ignore-unknown mode
   is not used, because it swallows every read error.
+
+## Upscaling decoded frames: `upscale`
+
+`upscale.Upscale(src, w, h, opt)` is a pure-Go port of AMD FidelityFX Super
+Resolution 1.0 (EASU edge-adaptive upsampling, then RCAS sharpening) from
+`ffx_fsr1.h`, MIT licence (notice in `upscale/LICENSE-FSR1.txt`). It takes an
+`image.Image` (an `*image.YCbCr` from a decoder, or RGBA/NRGBA/Gray), scales 1x
+to 4x per axis, and returns an `*image.RGBA`. `Options.Sharpness` is RCAS
+attenuation in stops (0 = sharpest, negative = no RCAS, default 0.2). Sizes are
+checked before allocation (`MaxSourcePixels`, `MaxOutputPixels`,
+`MaxDimension`); downscaling is refused.
+
+Accuracy: against a float64 transliteration of the reference (same integer-trick
+approximations), the float32 pipeline stays within `ErrorBound` = 2e-4 on a 0..1
+scale (measured 2.7e-5 over 662 520 samples without FMA contraction, up to 1.1e-4
+where the compiler fuses multiply-adds).
+
+Quality, measured with ffmpeg 6.1.1's `psnr` and `ssim` filters. Ground truth is a
+real frame, scaled with ffmpeg `area`, downscaled by the factor, and upscaled back
+(PSNR dB / SSIM):
+
+| Source (factor)              | bilinear      | bicubic       | lanczos       | FSR EASU      | FSR EASU+RCAS 0.2 |
+|------------------------------|---------------|---------------|---------------|---------------|-------------------|
+| Wikipedia 1080p (2x)         | 22.07 / 0.863 | 22.64 / 0.881 | 22.71 / 0.877 | 22.67 / 0.889 | 22.75 / 0.892     |
+| Slides 1080p (2x)            | 25.03 / 0.923 | 26.43 / 0.939 | 26.64 / 0.939 | 26.40 / 0.944 | 26.47 / 0.945     |
+| KristenAndSara 720p (2x)     | 31.68 / 0.950 | 33.22 / 0.961 | 33.59 / 0.961 | 33.38 / 0.961 | 33.29 / 0.956     |
+| GlassHalf 1080p (2x)         | 31.55 / 0.936 | 32.42 / 0.947 | 32.51 / 0.946 | 32.99 / 0.953 | 32.91 / 0.955     |
+| SolLevanteFace 1080p (1.5x)  | 37.23 / 0.929 | 38.72 / 0.950 | 39.24 / 0.955 | 38.93 / 0.951 | 38.56 / 0.953     |
+
+FSR has the highest SSIM on four of five sources; lanczos is slightly ahead on
+PSNR on some.
+
+Speed, one core of a Ryzen 9 7950X (load about 2), 1280x720 to 1920x1080, ms per
+frame: ffmpeg 6.1.1 `scale` bilinear 3.3, bicubic 2.0, lanczos 2.8 (source and
+conversion subtracted) against `upscale` 239 (EASU alone 191); 1080p to 2160p takes
+935 ms. **This is scalar Go and about 90 times slower than ffmpeg's SIMD scaler:
+it is an open defect** (a vector kernel is tracked in the repository's issues), so
+for now it suits stills, offline work and small frames, not real-time 1080p.
 
 ## Guarantees
 
