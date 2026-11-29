@@ -107,8 +107,10 @@ func TestLimits(t *testing.T) {
 		{0, 10}, {10, -1}, {9, 10}, {10, 9}, {41, 40}, {1<<31 - 1, 10}, {1 << 30, 1 << 30}, {1 << 16, 10},
 	}
 	for _, c := range cases {
+		// Fatal, and the small cases first: once a size check is gone, the
+		// cases after it would really allocate what they ask for.
 		if _, err := Upscale(src, c.w, c.h, nil); !errors.Is(err, ErrSize) {
-			t.Errorf("%dx%d: err = %v", c.w, c.h, err)
+			t.Fatalf("%dx%d: err = %v", c.w, c.h, err)
 		}
 	}
 	if _, err := Upscale(nil, 20, 20, nil); !errors.Is(err, ErrNilImage) {
