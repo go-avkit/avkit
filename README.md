@@ -1409,8 +1409,9 @@ checked before allocation (`MaxSourcePixels`, `MaxOutputPixels`,
 `MaxDimension`); downscaling is refused.
 
 Accuracy: against a float64 transliteration of the reference (same integer-trick
-approximations), the float32 pipeline stays within `ErrorBound` = 1e-4 on a 0..1
-scale (measured 2.7e-5 over 662 520 samples).
+approximations), the float32 pipeline stays within `ErrorBound` = 2e-4 on a 0..1
+scale (measured 2.7e-5 over 662 520 samples without FMA contraction, up to 1.1e-4
+where the compiler fuses multiply-adds).
 
 Quality, measured with ffmpeg 6.1.1's `psnr` and `ssim` filters. Ground truth is a
 real frame, scaled with ffmpeg `area`, downscaled by the factor, and upscaled back
