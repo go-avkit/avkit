@@ -94,16 +94,27 @@ type easuVec struct {
 	fx      []int32   // integer position of the "f" tap per output column (padded)
 	ppx     []float32 // fractional position per output column (padded)
 	ring    [4]bandRow
-	sa      [3][]float32 // analysis of the source row being filled, index x+1
+	sa      [3][]float32  // analysis of the source row being filled, index x+1
+	offx    [12][]float32 // tapDX[k] - ppx per output column (padded)
+	gather  func(s *bandRow, o int)
+	lerp    func(s *bandRow)
 }
 
-func newEasuVec(p *planes, ax axis, ow int) easuRower {
+func newEasuVec(p *planes, ax axis, ow int) easuRower { return newEasuState(p, ax, ow).row }
+
+func newEasuState(p *planes, ax axis, ow int) *easuVec {
 	n := bc(0).Len()
 	e := &easuVec{p: p, ow: ow, n: n, owp: (ow + n - 1) / n * n}
 	e.fx, e.ppx = make([]int32, e.owp), make([]float32, e.owp)
 	for ox := range e.fx {
 		j := min(ox, ow-1) // spare lanes repeat the last pixel
 		e.fx[ox], e.ppx[ox] = ax.fp[j], ax.pp[j]
+	}
+	for k := range e.offx {
+		e.offx[k] = make([]float32, e.owp)
+		for ox, px := range e.ppx {
+			e.offx[k][ox] = tapDX[k] - px
+		}
 	}
 	buf := make([]float32, len(e.ring)*(nCh*4+3)*e.owp)
 	for i := range e.ring {
@@ -117,11 +128,14 @@ func newEasuVec(p *planes, ax axis, ow int) easuRower {
 			e.ring[i].an[a], buf = buf[:e.owp:e.owp], buf[e.owp:]
 		}
 	}
-	sbuf := make([]float32, 3*(p.w+2+n))
+	sl := p.w + 2 + n + vecSlack // analysis row, with slack for 32-float window loads
+	sbuf := make([]float32, 3*sl)
 	for a := range e.sa {
-		e.sa[a], sbuf = sbuf[:p.w+2+n:p.w+2+n], sbuf[p.w+2+n:]
+		e.sa[a], sbuf = sbuf[:sl:sl], sbuf[sl:]
 	}
-	return e.row
+	e.gather, e.lerp = e.gatherScalar, e.lerpScalar
+	usePerm(e)
+	return e
 }
 
 // analyse computes the EASU analysis of every source pixel of row y, for the
@@ -138,11 +152,10 @@ func (e *easuVec) analyse(y int) {
 	}
 }
 
-// fill expands source row y into s.
-func (e *easuVec) fill(s *bandRow, y int) {
-	s.y = y
+// gatherScalar expands the colour taps of the source row at buffer offset o
+// into s, one element at a time.
+func (e *easuVec) gatherScalar(s *bandRow, o int) {
 	p := e.p
-	o := p.at(0, y)
 	for c, src := range [nCh][]float32{p.r, p.g, p.b} {
 		c0, c1, c2, c3 := s.col[c][0], s.col[c][1], s.col[c][2], s.col[c][3]
 		for ox, f := range e.fx {
@@ -150,10 +163,22 @@ func (e *easuVec) fill(s *bandRow, y int) {
 			c0[ox], c1[ox], c2[ox], c3[ox] = src[i-1], src[i], src[i+1], src[i+2]
 		}
 	}
+}
+
+// fill expands source row y into s.
+func (e *easuVec) fill(s *bandRow, y int) {
+	s.y = y
+	p := e.p
+	e.gather(s, p.at(0, y))
 	if y < -1 || y > p.h { // never the f or j row of an output pixel
 		return
 	}
 	e.analyse(y)
+	e.lerp(s)
+}
+
+// lerpScalar interpolates the analysis of the source row in x into s.an.
+func (e *easuVec) lerpScalar(s *bandRow) {
 	for a, sa := range e.sa {
 		an := s.an[a]
 		for ox, f := range e.fx {
@@ -178,22 +203,30 @@ func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
 			e.fill(rows[k], y)
 		}
 	}
-	var offy [12]float32
-	for k := range offy {
-		offy[k] = tapDY[k] - py
+	var rc rowConst
+	rc.one, rc.zero, rc.ppy = bc(1), bc(0), bc(py)
+	rc.ipy = rc.one.Sub(rc.ppy)
+	rc.c04, rc.c2516, rc.c2516m = bc(2.0/5.0), bc(25.0/16.0), bc(25.0/16.0-1.0)
+	for k := range rc.offy {
+		rc.offy[k] = bc(tapDY[k] - py)
 	}
 	for x0 := 0; x0 < e.owp; x0 += e.n {
-		e.block(&rows, &offy, py, x0, dr, dg, db)
+		e.block(&rows, &rc, x0, dr, dg, db)
 	}
 }
 
+// rowConst holds the broadcasts that are the same for every vector of an
+// output row, made once per row rather than once per vector.
+type rowConst struct {
+	one, zero, ppy, ipy simd.Float32s
+	c04, c2516, c2516m  simd.Float32s
+	offy                [12]simd.Float32s
+}
+
 // block computes the pixels x0.. of an output row (one vector's worth).
-func (e *easuVec) block(rows *bandRows, offy *[12]float32, py float32, x0 int, dr, dg, db []float32) {
-	one, zero := bc(1), bc(0)
-	ppy := bc(py)
-	ipy := one.Sub(ppy)
+func (e *easuVec) block(rows *bandRows, rc *rowConst, x0 int, dr, dg, db []float32) {
+	one, zero, ppy, ipy := rc.one, rc.zero, rc.ppy, rc.ipy
 	{
-		ppx := simd.LoadFloat32s(e.ppx[x0:])
 		// Gradient and length: the bilinear blend of the analyses of the four
 		// source pixels f, g, j, k, already blended in x per source row.
 		top, bot := rows[1], rows[2]
@@ -217,15 +250,15 @@ func (e *easuVec) block(rows *bandRows, offy *[12]float32, py float32, x0 int, d
 
 		aR, aG, aB, aW := zero, zero, zero, zero
 		for k := range tapDX {
-			offx := bc(tapDX[k]).Sub(ppx)
-			vx := offx.Mul(dirX).Add(bc(offy[k]).Mul(dirY)).Mul(lx)
-			vy := offx.Mul(dirY.Neg()).Add(bc(offy[k]).Mul(dirX)).Mul(ly)
+			offx := simd.LoadFloat32s(e.offx[k][x0:])
+			vx := offx.Mul(dirX).Add(rc.offy[k].Mul(dirY)).Mul(lx)
+			vy := offx.Mul(dirY.Neg()).Add(rc.offy[k].Mul(dirX)).Mul(ly)
 			d2 := vx.Mul(vx).Add(vy.Mul(vy)).Min(clp)
-			wB := bc(2.0 / 5.0).Mul(d2).Sub(one)
+			wB := rc.c04.Mul(d2).Sub(one)
 			wA := lob.Mul(d2).Sub(one)
 			wB = wB.Mul(wB)
 			wA = wA.Mul(wA)
-			wB = bc(25.0 / 16.0).Mul(wB).Sub(bc(25.0/16.0 - 1.0))
+			wB = rc.c2516.Mul(wB).Sub(rc.c2516m)
 			w := wB.Mul(wA)
 			aR = aR.Add(rows.tap(chR, k, x0).Mul(w))
 			aG = aG.Add(rows.tap(chG, k, x0).Mul(w))
