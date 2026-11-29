@@ -127,6 +127,27 @@ jobs:
           awk -v t="$cov" 'BEGIN { exit !(t+0 >= 100.0) }' || {
             echo "::error::coverage ${cov}% < 100%"; exit 1; }
 
+  # tools/covgate is the coverage gate of the vector lane below, a module of its
+  # own (cobra), and it gates itself.
+  covgate:
+    name: tools/covgate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: tools/covgate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.4'
+      - run: go vet ./...
+      - name: Test + 100% coverage gate
+        run: go test -race -coverprofile=cover.out ./... && go run . cover.out
+
   # The media module on 32-bit. A job of its own on Linux, not a step guarded by
   # `if: runner.os` in the matrix above: buildscan reads that step as a 32-bit
   # build on every OS of the matrix, including darwin/386, which does not exist.
@@ -187,13 +208,15 @@ jobs:
       - run: go test ./...
       # The vector EASU/RCAS kernels (upscale/easu_simd.go) exist only under the
       # experiment, so the 100% gate of the scalar lanes never sees them.
+      # The permute gather (easu_perm_amd64.go) runs only with AVX-512, which a
+      # hosted amd64 runner has or lacks from one job to the next: a plain
+      # "total = 100%" was green on #149 and red on its merge commit (94.4%).
+      # covgate requires every block, and excuses that one file only on a CPU
+      # without avx512f, with a warning that counts what was not measured.
       - name: upscale coverage gate, vector lane
         run: |
           go test -coverprofile=cover-simd.out ./upscale
-          cov=$(go tool cover -func=cover-simd.out | tail -1 | awk '{print $3}' | tr -d '%')
-          echo "coverage: ${cov}%"
-          awk -v t="$cov" 'BEGIN { exit !(t+0 >= 100.0) }' || {
-            echo "::error::upscale coverage ${cov}% < 100% under GOEXPERIMENT=simd"; exit 1; }
+          go -C tools/covgate run . --needs-cpu avx512f=upscale/easu_perm_amd64.go ../../cover-simd.out
 
   # The one 32-bit target. 386 runs natively on the amd64 runner, without qemu,
   # and it is where int and uint are 32 bits wide: a length converted to int
