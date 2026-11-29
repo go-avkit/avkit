@@ -134,11 +134,7 @@ func newEasuState(p *planes, ax axis, ow int) *easuVec {
 		e.sa[a], sbuf = sbuf[:sl:sl], sbuf[sl:]
 	}
 	e.gather, e.lerp = e.gatherScalar, e.lerpScalar
-	if newPermGather != nil {
-		if g, l := newPermGather(e); g != nil {
-			e.gather, e.lerp = g, l
-		}
-	}
+	usePerm(e)
 	return e
 }
 
@@ -168,10 +164,6 @@ func (e *easuVec) gatherScalar(s *bandRow, o int) {
 		}
 	}
 }
-
-// newPermGather, when set (easu_perm_amd64.go), returns a faster gather for
-// this frame's column table, or nil when the hardware or the table does not fit.
-var newPermGather func(e *easuVec) (gather func(s *bandRow, o int), lerp func(s *bandRow))
 
 // fill expands source row y into s.
 func (e *easuVec) fill(s *bandRow, y int) {

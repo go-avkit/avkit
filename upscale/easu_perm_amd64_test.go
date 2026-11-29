@@ -87,4 +87,9 @@ func TestPermGatherRefusals(t *testing.T) {
 	if g, _ := permGather(e); g != nil {
 		t.Fatal("accepted without AVX-512")
 	}
+	e.gather = nil
+	usePerm(e)
+	if e.gather != nil {
+		t.Fatal("usePerm switched without AVX-512")
+	}
 }

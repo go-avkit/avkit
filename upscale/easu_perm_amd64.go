@@ -16,7 +16,12 @@ func lanes() int { return simd.BroadcastFloat32s(0).Len() }
 // them: two vector loads cover the window and one ConcatPermute per tap picks
 // the 16 lanes, with an index vector computed once per frame and block.
 
-func init() { newPermGather = permGather }
+// usePerm switches e to the permute gather when it applies.
+func usePerm(e *easuVec) {
+	if g, l := permGather(e); g != nil {
+		e.gather, e.lerp = g, l
+	}
+}
 
 // permOK reports whether the permute gather may run here; a variable so a
 // test can cover the scalar fallback.
