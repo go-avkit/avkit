@@ -275,10 +275,7 @@ func Upscale(src image.Image, w, h int, opt *Options) (*image.RGBA, error) {
 		o := dst.PixOffset(0, y)
 		d := dst.Pix[o : o+4*w : o+4*w]
 		if a == nil {
-			r, g, b = r[:w], g[:w], b[:w]
-			for x := range r {
-				d[4*x], d[4*x+1], d[4*x+2], d[4*x+3] = q8(r[x]), q8(g[x]), q8(b[x]), 255
-			}
+			packOpaqueFn(d, r[:w], g[:w], b[:w])
 			return
 		}
 		for x := 0; x < w; x++ {
@@ -288,6 +285,16 @@ func Upscale(src image.Image, w, h int, opt *Options) (*image.RGBA, error) {
 		}
 	})
 	return dst, nil
+}
+
+// packOpaqueFn converts one row of opaque float pixels to RGBA bytes: the
+// scalar loop here, replaced by the vector one at init under GOEXPERIMENT=simd.
+var packOpaqueFn = packOpaque
+
+func packOpaque(d []byte, r, g, b []float32) {
+	for x := range r {
+		d[4*x], d[4*x+1], d[4*x+2], d[4*x+3] = q8(r[x]), q8(g[x]), q8(b[x]), 255
+	}
 }
 
 // q8 quantises a 0..1 value to 8 bits with round-to-nearest.

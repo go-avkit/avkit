@@ -185,6 +185,15 @@ jobs:
       - run: go version && go env GOARCH GOEXPERIMENT
       - run: go vet ./...
       - run: go test ./...
+      # The vector EASU/RCAS kernels (upscale/easu_simd.go) exist only under the
+      # experiment, so the 100% gate of the scalar lanes never sees them.
+      - name: upscale coverage gate, vector lane
+        run: |
+          go test -coverprofile=cover-simd.out ./upscale
+          cov=$(go tool cover -func=cover-simd.out | tail -1 | awk '{print $3}' | tr -d '%')
+          echo "coverage: ${cov}%"
+          awk -v t="$cov" 'BEGIN { exit !(t+0 >= 100.0) }' || {
+            echo "::error::upscale coverage ${cov}% < 100% under GOEXPERIMENT=simd"; exit 1; }
 
   # The one 32-bit target. 386 runs natively on the amd64 runner, without qemu,
   # and it is where int and uint are 32 bits wide: a length converted to int

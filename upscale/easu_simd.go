@@ -2,7 +2,10 @@
 
 package upscale
 
-import "simd"
+import (
+	"simd"
+	"unsafe"
+)
 
 // Vector EASU (GOEXPERIMENT=simd, Go 1.27): the portable simd package maps to
 // AVX2 on amd64 and NEON on arm64. The vector lanes run along an output row.
@@ -24,7 +27,7 @@ func useVec() bool { return bc(0).Len() >= 4 }
 
 func init() {
 	if useVec() {
-		newEasuFn, rcasRowFn = newEasuVec, rcasRowVec
+		newEasuFn, rcasRowFn, packOpaqueFn = newEasuVec, rcasRowVec, packOpaqueVec
 	}
 }
 
@@ -40,37 +43,44 @@ func vRsqLo(a simd.Float32s) simd.Float32s {
 
 func vSat(a simd.Float32s) simd.Float32s { return a.Max(bc(0)).Min(bc(1)) }
 
-// vEasuSet is easuSet, one pixel per lane.
-func vEasuSet(dirX, dirY, ln, w, a, b, c, d, e simd.Float32s) (simd.Float32s, simd.Float32s, simd.Float32s) {
+// vEasuSet is the per-corner part of easuSet, one pixel per lane: the
+// gradient (dx, dy) and the length term lenX^2 + lenY^2 of the five luma
+// taps of a "+" shape
+//
+//	  a
+//	b c d
+//	  e
+//
+// They depend on the source pixel alone, not on the output pixel, so they
+// are computed once per source pixel and then interpolated (the weights of
+// FsrEasuSetF are bilinear in the fractional position).
+func vEasuSet(a, b, c, d, e simd.Float32s) (dx, dy, ln simd.Float32s) {
 	lenX := vRcpLo(d.Sub(c).Abs().Max(c.Sub(b).Abs()))
-	dx := d.Sub(b)
-	dirX = dirX.Add(dx.Mul(w))
+	dx = d.Sub(b)
 	lenX = vSat(dx.Abs().Mul(lenX))
 	lenX = lenX.Mul(lenX)
-	ln = ln.Add(lenX.Mul(w))
 	lenY := vRcpLo(e.Sub(c).Abs().Max(c.Sub(a).Abs()))
-	dy := e.Sub(a)
-	dirY = dirY.Add(dy.Mul(w))
+	dy = e.Sub(a)
 	lenY = vSat(dy.Abs().Mul(lenY))
 	lenY = lenY.Mul(lenY)
-	ln = ln.Add(lenY.Mul(w))
-	return dirX, dirY, ln
+	return dx, dy, lenX.Add(lenY)
 }
 
-// Channels of a band row: the luma and the three colours.
+// Channels of a band row.
 const (
-	chL = iota
-	chR
+	chR = iota
 	chG
 	chB
 	nCh
 )
 
 // bandRow is one source row expanded to output columns: col[ch][dx+1][ox] is
-// the value at source column fx[ox]+dx, for dx -1..2.
+// the value at source column fx[ox]+dx, for dx -1..2, and an[0..2][ox] the
+// gradient dx, dy and length term interpolated in x at the pixel's position.
 type bandRow struct {
 	y   int
 	col [nCh][4][]float32
+	an  [3][]float32
 }
 
 // bandRows are the four source rows fy-1..fy+2 of an output row.
@@ -84,6 +94,7 @@ type easuVec struct {
 	fx      []int32   // integer position of the "f" tap per output column (padded)
 	ppx     []float32 // fractional position per output column (padded)
 	ring    [4]bandRow
+	sa      [3][]float32 // analysis of the source row being filled, index x+1
 }
 
 func newEasuVec(p *planes, ax axis, ow int) easuRower {
@@ -94,7 +105,7 @@ func newEasuVec(p *planes, ax axis, ow int) easuRower {
 		j := min(ox, ow-1) // spare lanes repeat the last pixel
 		e.fx[ox], e.ppx[ox] = ax.fp[j], ax.pp[j]
 	}
-	buf := make([]float32, len(e.ring)*nCh*4*e.owp)
+	buf := make([]float32, len(e.ring)*(nCh*4+3)*e.owp)
 	for i := range e.ring {
 		e.ring[i].y = -1 << 30
 		for c := range e.ring[i].col {
@@ -102,8 +113,28 @@ func newEasuVec(p *planes, ax axis, ow int) easuRower {
 				e.ring[i].col[c][d], buf = buf[:e.owp:e.owp], buf[e.owp:]
 			}
 		}
+		for a := range e.ring[i].an {
+			e.ring[i].an[a], buf = buf[:e.owp:e.owp], buf[e.owp:]
+		}
+	}
+	sbuf := make([]float32, 3*(p.w+2+n))
+	for a := range e.sa {
+		e.sa[a], sbuf = sbuf[:p.w+2+n:p.w+2+n], sbuf[p.w+2+n:]
 	}
 	return e.row
+}
+
+// analyse computes the EASU analysis of every source pixel of row y, for the
+// columns -1..w (the corners a bilinear footprint can touch).
+func (e *easuVec) analyse(y int) {
+	p := e.p
+	ld := func(x, dy int) simd.Float32s { return simd.LoadFloat32s(p.l[p.at(x, y+dy):]) }
+	for x := -1; x < p.w+1; x += e.n {
+		dx, dy, ln := vEasuSet(ld(x, -1), ld(x-1, 0), ld(x, 0), ld(x+1, 0), ld(x, 1))
+		dx.Store(e.sa[0][x+1:])
+		dy.Store(e.sa[1][x+1:])
+		ln.Store(e.sa[2][x+1:])
+	}
 }
 
 // fill expands source row y into s.
@@ -111,11 +142,22 @@ func (e *easuVec) fill(s *bandRow, y int) {
 	s.y = y
 	p := e.p
 	o := p.at(0, y)
-	for c, src := range [nCh][]float32{p.l, p.r, p.g, p.b} {
+	for c, src := range [nCh][]float32{p.r, p.g, p.b} {
 		c0, c1, c2, c3 := s.col[c][0], s.col[c][1], s.col[c][2], s.col[c][3]
 		for ox, f := range e.fx {
 			i := o + int(f)
 			c0[ox], c1[ox], c2[ox], c3[ox] = src[i-1], src[i], src[i+1], src[i+2]
+		}
+	}
+	if y < -1 || y > p.h { // never the f or j row of an output pixel
+		return
+	}
+	e.analyse(y)
+	for a, sa := range e.sa {
+		an := s.an[a]
+		for ox, f := range e.fx {
+			px := e.ppx[ox]
+			an[ox] = sa[f+1]*(1-px) + sa[f+2]*px
 		}
 	}
 }
@@ -151,16 +193,12 @@ func (e *easuVec) block(rows *bandRows, offy *[12]float32, py float32, x0 int, d
 	ipy := one.Sub(ppy)
 	{
 		ppx := simd.LoadFloat32s(e.ppx[x0:])
-		// Luma taps by the reference's names.
-		bL, cL, iL, jL, fL, eL := rows.tap(chL, 0, x0), rows.tap(chL, 1, x0), rows.tap(chL, 2, x0), rows.tap(chL, 3, x0), rows.tap(chL, 4, x0), rows.tap(chL, 5, x0)
-		kL, lL, hL, gL, oL, nL := rows.tap(chL, 6, x0), rows.tap(chL, 7, x0), rows.tap(chL, 8, x0), rows.tap(chL, 9, x0), rows.tap(chL, 10, x0), rows.tap(chL, 11, x0)
-
-		ipx := one.Sub(ppx)
-		dirX, dirY, ln := zero, zero, zero
-		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ipx.Mul(ipy), bL, eL, fL, gL, jL)
-		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ppx.Mul(ipy), cL, fL, gL, hL, kL)
-		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ipx.Mul(ppy), fL, iL, jL, kL, nL)
-		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ppx.Mul(ppy), gL, jL, kL, lL, oL)
+		// Gradient and length: the bilinear blend of the analyses of the four
+		// source pixels f, g, j, k, already blended in x per source row.
+		top, bot := rows[1], rows[2]
+		dirX := ipy.Mul(simd.LoadFloat32s(top.an[0][x0:])).Add(ppy.Mul(simd.LoadFloat32s(bot.an[0][x0:])))
+		dirY := ipy.Mul(simd.LoadFloat32s(top.an[1][x0:])).Add(ppy.Mul(simd.LoadFloat32s(bot.an[1][x0:])))
+		ln := ipy.Mul(simd.LoadFloat32s(top.an[2][x0:])).Add(ppy.Mul(simd.LoadFloat32s(bot.an[2][x0:])))
 
 		dirR := dirX.Mul(dirX).Add(dirY.Mul(dirY))
 		small := dirR.Less(bc(1.0 / 32768.0))
@@ -210,6 +248,29 @@ func vFinish(a, rcp, f, g, j, k simd.Float32s, dst []float32) {
 	} else {
 		v.StorePart(dst)
 	}
+}
+
+// vQ8 is q8, one value per lane, as int32 0..255: NaN and values at or
+// below 0 give 0.
+func vQ8(v simd.Float32s) simd.Int32s {
+	t := v.Mul(bc(255)).Add(bc(0.5)).Masked(v.Greater(bc(0)))
+	return t.Min(bc(255)).ConvertToInt32()
+}
+
+// packOpaqueVec is packOpaque with each vector of pixels packed into
+// little-endian 0xAABBGGRR words, which is the RGBA byte order.
+func packOpaqueVec(d []byte, r, g, b []float32) {
+	n := bc(0).Len()
+	x := 0
+	if len(r) >= n {
+		words := unsafe.Slice((*int32)(unsafe.Pointer(&d[0])), len(r))
+		a := simd.BroadcastInt32s(-1 << 24) // 0xFF000000
+		for ; x+n <= len(r); x += n {
+			w := vQ8(simd.LoadFloat32s(r[x:])).Or(vQ8(simd.LoadFloat32s(g[x:])).ShiftAllLeft(8))
+			w.Or(vQ8(simd.LoadFloat32s(b[x:])).ShiftAllLeft(16)).Or(a).Store(words[x:])
+		}
+	}
+	packOpaque(d[4*x:], r[x:], g[x:], b[x:])
 }
 
 // vnmax is nmax, one pixel per lane: a NaN operand yields the other one.

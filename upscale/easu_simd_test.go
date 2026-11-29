@@ -3,11 +3,58 @@
 package upscale
 
 import (
+	"bytes"
 	"image"
+	"math"
 	"math/rand"
 	"runtime"
 	"testing"
 )
+
+// TestPackOpaqueVec checks the vector RGBA packing against the scalar one on
+// values around every quantisation edge, NaN and infinities, for lengths on
+// both sides of the vector length.
+func TestPackOpaqueVec(t *testing.T) {
+	special := []float32{0, 1, -1, 0.5, 2, float32(math.NaN()), float32(math.Inf(1)), float32(math.Inf(-1)), 1.0 / 255, 0.5 / 255, 254.5 / 255, 1e-9, -1e-9}
+	for n := 0; n <= 40; n++ {
+		r, g, b := make([]float32, n), make([]float32, n), make([]float32, n)
+		for i := range r {
+			r[i], g[i], b[i] = special[i%len(special)], special[(i+3)%len(special)], float32(i)/float32(max(n-1, 1))
+		}
+		want, got := make([]byte, 4*n), make([]byte, 4*n)
+		packOpaque(want, r, g, b)
+		packOpaqueVec(got, r, g, b)
+		if !bytes.Equal(got, want) {
+			t.Fatalf("n=%d: vector packing %v differs from scalar %v", n, got, want)
+		}
+	}
+}
+
+// TestScalarKernelsStillRun swaps the scalar kernels back in, so that the
+// vector lane's coverage gate also covers the fallback used on hardware
+// without a wide enough vector, and checks both pipelines agree to one level.
+func TestScalarKernelsStillRun(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 23, 13))
+	for i := range src.Pix {
+		src.Pix[i] = uint8(i*7) | 0x80*uint8(i%4/3)
+	}
+	vec, err := Upscale(src, 35, 20, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, r, p := newEasuFn, rcasRowFn, packOpaqueFn
+	defer func() { newEasuFn, rcasRowFn, packOpaqueFn = e, r, p }()
+	newEasuFn, rcasRowFn, packOpaqueFn = newEasuScalar, rcasRowScalar, packOpaque
+	sc, err := Upscale(src, 35, 20, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range vec.Pix {
+		if d := int(vec.Pix[i]) - int(sc.Pix[i]); d < -1 || d > 1 {
+			t.Fatalf("byte %d: vector %d, scalar %d", i, vec.Pix[i], sc.Pix[i])
+		}
+	}
+}
 
 // TestVectorMatchesScalar compares the vector EASU row with easuPixel on
 // noise, edges and flat patches, for widths that are not multiples of the
