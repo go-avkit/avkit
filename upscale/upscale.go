@@ -172,13 +172,24 @@ func fromImage(src image.Image) *planes {
 	switch m := src.(type) {
 	case *image.YCbCr:
 		p := newPlanes(w, h, false)
+		sx := 0 // horizontal chroma subsampling shift
+		switch m.SubsampleRatio {
+		case image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420:
+			sx = 1
+		case image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410:
+			sx = 2
+		}
 		for y := 0; y < h; y++ {
 			o := p.at(0, y)
 			yy := b.Min.Y + y
-			for x := 0; x < w; x++ {
-				xx := b.Min.X + x
-				r, g, bl := color.YCbCrToRGB(m.Y[m.YOffset(xx, yy)], m.Cb[m.COffset(xx, yy)], m.Cr[m.COffset(xx, yy)])
-				p.r[o+x], p.g[o+x], p.b[o+x] = lut8[r], lut8[g], lut8[bl]
+			yr := m.Y[m.YOffset(b.Min.X, yy):][:w]
+			co, c0 := m.COffset(b.Min.X, yy), b.Min.X>>sx
+			cb, cr := m.Cb[co:], m.Cr[co:]
+			pr, pg, pb := p.r[o:o+w], p.g[o:o+w], p.b[o:o+w]
+			for x, yv := range yr {
+				ci := (b.Min.X+x)>>sx - c0
+				r, g, bl := ycc(yv, cb[ci], cr[ci])
+				pr[x], pg[x], pb[x] = lut8[r], lut8[g], lut8[bl]
 			}
 		}
 		p.finish()
@@ -233,6 +244,20 @@ func fromImage(src image.Image) *planes {
 	}
 	p.finish()
 	return p
+}
+
+// ycc is color.YCbCrToRGB (same integer arithmetic), small enough to inline.
+func ycc(y, cb, cr uint8) (r, g, b uint8) {
+	yy1 := int32(y) * 0x10101
+	cb1, cr1 := int32(cb)-128, int32(cr)-128
+	return clip8(yy1 + 91881*cr1), clip8(yy1 - 22554*cb1 - 46802*cr1), clip8(yy1 + 116130*cb1)
+}
+
+func clip8(v int32) uint8 {
+	if uint32(v)&0xff000000 == 0 {
+		return uint8(v >> 16)
+	}
+	return uint8(^(v >> 31))
 }
 
 func fromRGBA(m *image.RGBA, w, h int, b image.Rectangle) *planes {
