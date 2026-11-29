@@ -38,6 +38,19 @@
 //	preset                 scalar     simd     gain
 //	good, CPUUsed 4        40 fps     146 fps  3.6x
 //	default (CPUUsed 5)    259 fps    423 fps  1.6x
+//
+// # Profile-guided optimization
+//
+// Go applies a default.pgo file only to the main package being built, and this
+// package has none, so the profile belongs to the program that calls it: record
+// a CPU profile of that program encoding representative frames (runtime/pprof,
+// or go test -cpuprofile for a harness), merge several with go tool pprof -proto,
+// save the result as default.pgo beside main, and build with GOEXPERIMENT=simd
+// as above. The output stays byte-identical. At 720p, good CPUUsed 4, one core,
+// a profile trained on one UI sequence gained 3.2 to 4.0 % on four clips it had
+// not seen (a second UI sequence, a scrolling text screen, two panned photographs),
+// against 1 % between two identical binaries; a profile trained on two other
+// clips gained 3.4 to 6.2 %. The default preset (CPUUsed 5) was not measured.
 package vp8enc
 
 import (
