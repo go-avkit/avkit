@@ -32,9 +32,10 @@ func TestVectorMatchesScalar(t *testing.T) {
 		p := fromImage(src)
 		ax, ay := newAxis(c.sw, c.ow), newAxis(c.sh, c.oh)
 		dr, dg, db := make([]float32, c.ow), make([]float32, c.ow), make([]float32, c.ow)
+		easu := newEasuVec(p, ax, c.ow)
 		for oy := 0; oy < c.oh; oy++ {
 			fy, py := int(ay.fp[oy]), ay.pp[oy]
-			easuRowVec(p, ax, fy, py, c.ow, dr, dg, db)
+			easu(fy, py, dr, dg, db)
 			for ox := 0; ox < c.ow; ox++ {
 				r, g, b := easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
 				for _, d := range []float32{abs32(r - dr[ox]), abs32(g - dg[ox]), abs32(b - db[ox])} {

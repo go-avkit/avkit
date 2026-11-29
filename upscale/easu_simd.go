@@ -5,28 +5,28 @@ package upscale
 import "simd"
 
 // Vector EASU (GOEXPERIMENT=simd, Go 1.27): the portable simd package maps to
-// AVX2 on amd64 and NEON on arm64. The 12 taps of each output pixel are
-// gathered by scalar loads into [12][maxLanes] stack arrays (there is no
-// 2D gather in hardware worth using here), then the direction, length and
-// weight arithmetic runs one pixel per lane. Every expression is the scalar
-// one of easuPixel, evaluated in the same order, so results differ from it
-// only by the compiler's FMA contraction.
+// AVX2 on amd64 and NEON on arm64. The vector lanes run along an output row.
+//
+// The 12 taps of an output pixel sit at fixed offsets around the integer
+// position of its "f" tap, and that position (the column phase table, ax)
+// is the same for every output row. So the gather is done once per SOURCE
+// row, not once per output pixel: for each source row and each column offset
+// dx in -1..2 an array holds src[fx[ox]+dx] for every output column ox,
+// and the taps of a whole vector of pixels are then plain contiguous loads.
+// Consecutive output rows share most of their four source rows, so a ring of
+// four rows serves them all.
+//
+// Every expression is the scalar one of easuPixel, evaluated in the same
+// order, so results differ from it only by the compiler's FMA contraction.
 
-const maxLanes = 16
-
-// useVec reports whether easuRowVec can run here: the hardware vector must
-// fit the stack buffers.
-func useVec() bool { return bc(0).Len() <= maxLanes }
+// useVec reports whether the vector kernels are worth using here.
+func useVec() bool { return bc(0).Len() >= 4 }
 
 func init() {
 	if useVec() {
-		easuRowFn, rcasRowFn = easuRowVec, rcasRowVec
+		newEasuFn, rcasRowFn = newEasuVec, rcasRowVec
 	}
 }
-
-type tapBuf [12][maxLanes]float32
-
-func ld(a *[maxLanes]float32) simd.Float32s { return simd.LoadFloat32s(a[:]) }
 
 func bc(v float32) simd.Float32s { return simd.BroadcastFloat32s(v) }
 
@@ -57,31 +57,105 @@ func vEasuSet(dirX, dirY, ln, w, a, b, c, d, e simd.Float32s) (simd.Float32s, si
 	return dirX, dirY, ln
 }
 
-// easuRowVec computes one output row of EASU: the pixels 0..ow-1, whose "f"
-// taps are at source row fy, fractional row position py.
-func easuRowVec(p *planes, ax axis, fy int, py float32, ow int, dr, dg, db []float32) {
-	var tl, tr, tg, tb tapBuf
-	var ppxs, out [maxLanes]float32
+// Channels of a band row: the luma and the three colours.
+const (
+	chL = iota
+	chR
+	chG
+	chB
+	nCh
+)
+
+// bandRow is one source row expanded to output columns: col[ch][dx+1][ox] is
+// the value at source column fx[ox]+dx, for dx -1..2.
+type bandRow struct {
+	y   int
+	col [nCh][4][]float32
+}
+
+// bandRows are the four source rows fy-1..fy+2 of an output row.
+type bandRows [4]*bandRow
+
+// easuVec is the per-frame state of the vector EASU.
+type easuVec struct {
+	p       *planes
+	ow, owp int       // output width, and it rounded up to whole vectors
+	n       int       // vector length
+	fx      []int32   // integer position of the "f" tap per output column (padded)
+	ppx     []float32 // fractional position per output column (padded)
+	ring    [4]bandRow
+}
+
+func newEasuVec(p *planes, ax axis, ow int) easuRower {
 	n := bc(0).Len()
-	one, zero := bc(1), bc(0)
-	ppy := bc(py)
-	for x0 := 0; x0 < ow; x0 += n {
-		cnt := min(n, ow-x0)
-		for j := 0; j < n; j++ {
-			ox := x0 + min(j, cnt-1) // spare lanes repeat the last pixel
-			base := p.at(int(ax.fp[ox]), fy)
-			ppxs[j] = ax.pp[ox]
-			for k, off := range p.tapOff {
-				i := base + off
-				tl[k][j], tr[k][j], tg[k][j], tb[k][j] = p.l[i], p.r[i], p.g[i], p.b[i]
+	e := &easuVec{p: p, ow: ow, n: n, owp: (ow + n - 1) / n * n}
+	e.fx, e.ppx = make([]int32, e.owp), make([]float32, e.owp)
+	for ox := range e.fx {
+		j := min(ox, ow-1) // spare lanes repeat the last pixel
+		e.fx[ox], e.ppx[ox] = ax.fp[j], ax.pp[j]
+	}
+	buf := make([]float32, len(e.ring)*nCh*4*e.owp)
+	for i := range e.ring {
+		e.ring[i].y = -1 << 30
+		for c := range e.ring[i].col {
+			for d := range e.ring[i].col[c] {
+				e.ring[i].col[c][d], buf = buf[:e.owp:e.owp], buf[e.owp:]
 			}
 		}
-		ppx := ld(&ppxs)
-		// Luma taps by the reference's names.
-		bL, cL, iL, jL, fL, eL := ld(&tl[0]), ld(&tl[1]), ld(&tl[2]), ld(&tl[3]), ld(&tl[4]), ld(&tl[5])
-		kL, lL, hL, gL, oL, nL := ld(&tl[6]), ld(&tl[7]), ld(&tl[8]), ld(&tl[9]), ld(&tl[10]), ld(&tl[11])
+	}
+	return e.row
+}
 
-		ipx, ipy := one.Sub(ppx), one.Sub(ppy)
+// fill expands source row y into s.
+func (e *easuVec) fill(s *bandRow, y int) {
+	s.y = y
+	p := e.p
+	o := p.at(0, y)
+	for c, src := range [nCh][]float32{p.l, p.r, p.g, p.b} {
+		c0, c1, c2, c3 := s.col[c][0], s.col[c][1], s.col[c][2], s.col[c][3]
+		for ox, f := range e.fx {
+			i := o + int(f)
+			c0[ox], c1[ox], c2[ox], c3[ox] = src[i-1], src[i], src[i+1], src[i+2]
+		}
+	}
+}
+
+// tap returns tap k of channel c for the pixels starting at output x0.
+func (rows *bandRows) tap(c, k, x0 int) simd.Float32s {
+	return simd.LoadFloat32s(rows[int(tapDY[k])+1].col[c][int(tapDX[k])+1][x0:])
+}
+
+// row is the easuRower of the vector kernel.
+func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
+	var rows bandRows // source rows fy-1..fy+2
+	for k := range rows {
+		y := fy - 1 + k
+		rows[k] = &e.ring[(y+4)&3]
+		if rows[k].y != y {
+			e.fill(rows[k], y)
+		}
+	}
+	var offy [12]float32
+	for k := range offy {
+		offy[k] = tapDY[k] - py
+	}
+	for x0 := 0; x0 < e.owp; x0 += e.n {
+		e.block(&rows, &offy, py, x0, dr, dg, db)
+	}
+}
+
+// block computes the pixels x0.. of an output row (one vector's worth).
+func (e *easuVec) block(rows *bandRows, offy *[12]float32, py float32, x0 int, dr, dg, db []float32) {
+	one, zero := bc(1), bc(0)
+	ppy := bc(py)
+	ipy := one.Sub(ppy)
+	{
+		ppx := simd.LoadFloat32s(e.ppx[x0:])
+		// Luma taps by the reference's names.
+		bL, cL, iL, jL, fL, eL := rows.tap(chL, 0, x0), rows.tap(chL, 1, x0), rows.tap(chL, 2, x0), rows.tap(chL, 3, x0), rows.tap(chL, 4, x0), rows.tap(chL, 5, x0)
+		kL, lL, hL, gL, oL, nL := rows.tap(chL, 6, x0), rows.tap(chL, 7, x0), rows.tap(chL, 8, x0), rows.tap(chL, 9, x0), rows.tap(chL, 10, x0), rows.tap(chL, 11, x0)
+
+		ipx := one.Sub(ppx)
 		dirX, dirY, ln := zero, zero, zero
 		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ipx.Mul(ipy), bL, eL, fL, gL, jL)
 		dirX, dirY, ln = vEasuSet(dirX, dirY, ln, ppx.Mul(ipy), cL, fL, gL, hL, kL)
@@ -104,9 +178,9 @@ func easuRowVec(p *planes, ax axis, fy int, py float32, ow int, dr, dg, db []flo
 
 		aR, aG, aB, aW := zero, zero, zero, zero
 		for k := range tapDX {
-			offx, offy := bc(tapDX[k]).Sub(ppx), bc(tapDY[k]).Sub(ppy)
-			vx := offx.Mul(dirX).Add(offy.Mul(dirY)).Mul(lx)
-			vy := offx.Mul(dirY.Neg()).Add(offy.Mul(dirX)).Mul(ly)
+			offx := bc(tapDX[k]).Sub(ppx)
+			vx := offx.Mul(dirX).Add(bc(offy[k]).Mul(dirY)).Mul(lx)
+			vy := offx.Mul(dirY.Neg()).Add(bc(offy[k]).Mul(dirX)).Mul(ly)
 			d2 := vx.Mul(vx).Add(vy.Mul(vy)).Min(clp)
 			wB := bc(2.0 / 5.0).Mul(d2).Sub(one)
 			wA := lob.Mul(d2).Sub(one)
@@ -114,25 +188,28 @@ func easuRowVec(p *planes, ax axis, fy int, py float32, ow int, dr, dg, db []flo
 			wA = wA.Mul(wA)
 			wB = bc(25.0 / 16.0).Mul(wB).Sub(bc(25.0/16.0 - 1.0))
 			w := wB.Mul(wA)
-			aR = aR.Add(ld(&tr[k]).Mul(w))
-			aG = aG.Add(ld(&tg[k]).Mul(w))
-			aB = aB.Add(ld(&tb[k]).Mul(w))
+			aR = aR.Add(rows.tap(chR, k, x0).Mul(w))
+			aG = aG.Add(rows.tap(chG, k, x0).Mul(w))
+			aB = aB.Add(rows.tap(chB, k, x0).Mul(w))
 			aW = aW.Add(w)
 		}
 		rcp := one.Div(aW)
-		vFinish(aR, rcp, &tr, &out, dr[x0:x0+cnt])
-		vFinish(aG, rcp, &tg, &out, dg[x0:x0+cnt])
-		vFinish(aB, rcp, &tb, &out, db[x0:x0+cnt])
+		vFinish(aR, rcp, rows.tap(chR, 4, x0), rows.tap(chR, 9, x0), rows.tap(chR, 3, x0), rows.tap(chR, 6, x0), dr[x0:])
+		vFinish(aG, rcp, rows.tap(chG, 4, x0), rows.tap(chG, 9, x0), rows.tap(chG, 3, x0), rows.tap(chG, 6, x0), dg[x0:])
+		vFinish(aB, rcp, rows.tap(chB, 4, x0), rows.tap(chB, 9, x0), rows.tap(chB, 3, x0), rows.tap(chB, 6, x0), db[x0:])
 	}
 }
 
-// vFinish normalises one channel and dering-clamps it to the range of the
-// four nearest pixels f, g, j, k (taps 4, 9, 3, 6).
-func vFinish(a, rcp simd.Float32s, t *tapBuf, out *[maxLanes]float32, dst []float32) {
-	f, g, j, k := ld(&t[4]), ld(&t[9]), ld(&t[3]), ld(&t[6])
+// vFinish normalises one channel, dering-clamps it to the range of the four
+// nearest pixels f, g, j, k and stores the pixels that fit in dst.
+func vFinish(a, rcp, f, g, j, k simd.Float32s, dst []float32) {
 	lo, hi := f.Min(g).Min(j.Min(k)), f.Max(g).Max(j.Max(k))
-	a.Mul(rcp).Max(lo).Min(hi).Store(out[:])
-	copy(dst, out[:])
+	v := a.Mul(rcp).Max(lo).Min(hi)
+	if len(dst) >= v.Len() {
+		v.Store(dst)
+	} else {
+		v.StorePart(dst)
+	}
 }
 
 // vnmax is nmax, one pixel per lane: a NaN operand yields the other one.
