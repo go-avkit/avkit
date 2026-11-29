@@ -1428,23 +1428,51 @@ real frame, scaled with ffmpeg `area`, downscaled by the factor, and upscaled ba
 FSR has the highest SSIM on four of five sources; lanczos is slightly ahead on
 PSNR on some.
 
-Speed, one core of a Ryzen 9 7950X (load about 2), 1280x720 to 1920x1080, ms per
-frame: ffmpeg 6.1.1 `scale` bilinear 3.3, bicubic 2.0, lanczos 2.8 (source and
-conversion subtracted) against `upscale` 242 scalar (EASU alone 193) and **37 with
-`GOEXPERIMENT=simd`** (EASU alone 28; 55 and 44 at v0.23.0, 82 and 73 before), the portable Go
-1.27 `simd` package on AVX2/AVX-512 and NEON; the scalar build is the default and
-the two agree within `ErrorBound`. v0.23.0 gathers each source row's taps once,
-computes the edge analysis once per source pixel and packs RGBA with vectors;
-v0.24.0 gathers with AVX-512 permutes, converts YCbCr inline and hoists the
-per-row broadcasts. Still about 13 times slower than ffmpeg's hand-written scaler, which is an open
-defect (what is left: the scalar gather, the input conversion and the EASU
-arithmetic, in roughly equal shares), so it suits stills, offline work and small
-frames, not real-time 1080p.
+For a stream of frames, `upscale.NewScaler(opt)` returns a `Scaler` whose
+`Upscale(dst, src)` writes into an `*image.RGBA` the caller owns and, once warm,
+allocates nothing per frame. `Options.Workers` splits the frame into bands of
+rows, one goroutine each (0 = `GOMAXPROCS`, at most `MaxWorkers`); the bytes are
+those of one worker, whatever the count (`TestWorkersSameBytes`). The float64
+oracle the bound is asserted against is public, in `upscale/fsrref`.
+
+Speed on a Ryzen 9 7950X (16 cores, load 1 to 4), 1280x720 YCbCr 4:2:0 to
+1920x1080 RGBA, sharpness 0.2, `GOEXPERIMENT=simd` (AVX-512), ms per frame.
+`upscale` is the `Scaler`, input conversion and RGBA packing included; ffmpeg
+6.1.1 is `scale=...:flags=lanczos`, source and conversion subtracted, so the
+comparison favours ffmpeg:
+
+| Threads | `upscale` FSR EASU+RCAS | ffmpeg lanczos |
+|---------|-------------------------|----------------|
+| 1       | 26.2 (core 9)           | 2.8 (core 9)   |
+| 2       | 13.2                    |                |
+| 4       | 6.9                     |                |
+| 8       | 4.3 to 4.6              | 0.20           |
+| 16      | 3.5 to 3.6              | 0.20           |
+
+One thread is user CPU time on a pinned core; several threads are elapsed time
+on the machine's CPUs but one core and its sibling (ffmpeg with `-threads 0
+-filter_threads N` and swscale `threads=N`). On one core `upscale` was 37 at
+v0.24.0, 55 at v0.23.0 and 82 before; the scalar build, which is the default and
+agrees with the vector one within `ErrorBound`, was 242 at v0.24.0. This release
+resolves the taps once per output row, factors the rotation out of the twelve
+tap offsets and vectorises the luma and the last pixels of an RCAS row.
+
+FSR remains 9.5 times slower than ffmpeg's lanczos on one core and about 17
+times on sixteen threads. We do not expect that gap to close on a CPU: a
+separable filter applies fixed taps along each axis, where EASU computes for
+every output pixel an edge direction from twelve taps, then twelve rotated,
+anisotropic weights and a division. A 16-bit integer or half-float path was
+considered and not built: by our reasoning, not by measurement, it cannot hold
+`ErrorBound` = 2e-4, a 16-bit half-float carrying 11 significant bits. With 16
+workers a 1080p frame takes 3.5 ms, which fits a 60 Hz frame (16.7 ms); on one
+core it does not. Scaling is 7.4 times at 16 workers and 6 times at 8; where the
+rest goes has not been profiled.
 
 Reproduce both tables with `tools/fsrbench` (its own module; needs `ffmpeg` on the
-PATH): `go run ./tools/fsrbench quality --gt in.png --dir <workdir>` and
-`go run ./tools/fsrbench speed --core 9`; the upscale side of the speed table is
-`GOEXPERIMENT=simd go test -bench 720to1080 ./upscale`.
+PATH): `go run ./tools/fsrbench quality --gt in.png --dir <workdir>`,
+`go run ./tools/fsrbench speed --core 9` and
+`go run ./tools/fsrbench speed --threads 16 --cpus <list>`; the upscale side of
+the speed table is `GOEXPERIMENT=simd go test -bench 720to1080 ./upscale`.
 
 ## Guarantees
 
