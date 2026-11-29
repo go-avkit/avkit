@@ -120,29 +120,38 @@ func TestQuality(t *testing.T) {
 	}
 }
 
+// wantErr fails unless err holds the text: a guard must fail for ITS reason.
+func wantErr(t *testing.T, args []string, err error, want string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("%v: error %v, want one holding %q", args, err, want)
+	}
+}
+
 func TestQualityRefusals(t *testing.T) {
 	fakeBin(t)
-	for _, a := range [][]string{
-		{"quality"},
-		{"quality", "--gt", "x"},
-		{"quality", "--dir", "y"},
-		{"quality", "--gt", "x", "--dir", "y", "--factor", "9"},
-		{"quality", "--gt", "x", "--dir", "y", "--factor", "0.5"},
-		{"quality", "extra"},
-		{"bogus"},
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"quality"}, "--gt and --dir are required"},
+		{[]string{"quality", "--gt", "x"}, "--gt and --dir are required"},
+		{[]string{"quality", "--dir", "y"}, "--gt and --dir are required"},
+		{[]string{"quality", "--gt", "x", "--dir", "y", "--factor", "9"}, "outside 1..4"},
+		{[]string{"quality", "--gt", "x", "--dir", "y", "--factor", "0.5"}, "outside 1..4"},
+		{[]string{"quality", "extra"}, "unknown command"},
+		{[]string{"bogus"}, "unknown command"},
 	} {
-		if _, err := runCmd(t, a...); err == nil {
-			t.Errorf("%v accepted", a)
-		}
+		_, err := runCmd(t, c.args...)
+		wantErr(t, c.args, err, c.want)
 	}
 	// A work directory under a regular file cannot be created.
 	f := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(f, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(f, "d")); err == nil {
-		t.Error("unwritable dir accepted")
-	}
+	_, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(f, "d"))
+	wantErr(t, nil, err, "not a directory")
 	// factor bounds are inclusive.
 	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(t.TempDir(), "a"), "--w", "8", "--h", "8", "--factor", "1"); err != nil {
 		t.Errorf("factor 1: %v", err)
@@ -155,12 +164,10 @@ func TestQualityRefusals(t *testing.T) {
 func TestQualityFFmpegFailures(t *testing.T) {
 	// No ffmpeg at all.
 	t.Setenv("PATH", t.TempDir())
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", t.TempDir()); err == nil {
-		t.Error("missing ffmpeg accepted")
-	}
-	if _, err := runCmd(t, "speed", "--rounds", "1"); err == nil {
-		t.Error("missing ffmpeg accepted by speed")
-	}
+	_, err := runCmd(t, "quality", "--gt", "x", "--dir", t.TempDir())
+	wantErr(t, nil, err, "executable file not found")
+	_, err = runCmd(t, "speed", "--rounds", "1")
+	wantErr(t, nil, err, "executable file not found")
 	// An ffmpeg that fails at its nth call: 2 + 3 conversions, 6 measures.
 	dir := t.TempDir()
 	fixture := filepath.Join(dir, "fixture.png")
@@ -168,13 +175,16 @@ func TestQualityFFmpegFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every ffmpeg call answers with the metrics lines, so the call that is
+	// made to fail is the only thing that can stop the run.
 	if err := png.Encode(fx, image.NewRGBA(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
 	}
 	fx.Close()
 	cnt := filepath.Join(dir, "n")
 	script := "#!/bin/sh\nn=$(cat '" + cnt + "' 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > '" + cnt + "'\n" +
-		"[ \"$n\" = \"$FAILAT\" ] && exit 1\nfor a; do last=\"$a\"; done\ncp \"$FIXTURE\" \"$last\" 2>/dev/null\necho 'PSNR r:1 g:1 b:1'\nexit 0\n"
+		"[ \"$n\" = \"$FAILAT\" ] && { echo \"FAILED-$n\" >&2; exit 1; }\nfor a; do last=\"$a\"; done\ncp \"$FIXTURE\" \"$last\" 2>/dev/null\n" +
+		"echo 'PSNR r:1 g:1 b:1'\necho 'SSIM R:0.9 (1.0) G:0.9 (1.0) B:0.9 (1.0) All:0.9'\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -183,23 +193,25 @@ func TestQualityFFmpegFailures(t *testing.T) {
 	for at := 1; at <= 11; at++ {
 		os.Remove(cnt)
 		t.Setenv("FAILAT", strconv.Itoa(at))
-		if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w"+strconv.Itoa(at)), "--w", "16", "--h", "16"); err == nil {
-			t.Errorf("failure at call %d accepted", at)
-		}
+		_, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w"+strconv.Itoa(at)), "--w", "16", "--h", "16")
+		wantErr(t, nil, err, "FAILED-"+strconv.Itoa(at))
 	}
 	// An upscale refusal (zero width) and an unwritable result file.
 	os.Remove(cnt)
 	t.Setenv("FAILAT", "0")
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "z"), "--w", "0", "--h", "16"); err == nil {
-		t.Error("zero width accepted")
-	}
+	_, err = runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "z"), "--w", "0", "--h", "16")
+	wantErr(t, nil, err, "upscale")
 	os.Remove(cnt)
 	blocked := filepath.Join(dir, "blocked")
 	if err := os.MkdirAll(filepath.Join(blocked, "fsr-1.png"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", blocked, "--w", "16", "--h", "16"); err == nil {
-		t.Error("unwritable result accepted")
+	_, err = runCmd(t, "quality", "--gt", "x", "--dir", blocked, "--w", "16", "--h", "16")
+	wantErr(t, nil, err, "fsr-1.png")
+	// The metrics of a run that does not fail parse, so nothing above stopped on them.
+	os.Remove(cnt)
+	if _, err = runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "ok"), "--w", "16", "--h", "16"); err != nil {
+		t.Errorf("clean run: %v", err)
 	}
 }
 
@@ -210,16 +222,14 @@ func TestQualityBadLow(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w")); err == nil {
-		t.Error("non-PNG low image accepted")
-	}
+	_, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w"))
+	wantErr(t, nil, err, "unexpected EOF")
 	// ffmpeg "succeeds" and writes nothing: the low image cannot be opened.
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "v")); err == nil {
-		t.Error("missing low image accepted")
-	}
+	_, err = runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "v"))
+	wantErr(t, nil, err, "low.png")
 }
 
 func TestQualityNoMetrics(t *testing.T) {
@@ -237,10 +247,9 @@ func TestQualityNoMetrics(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "ffmpeg"), []byte(s), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
-	if _, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w"), "--w", "8", "--h", "8"); err == nil {
-		t.Error("output without metrics accepted")
-	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/bin:/usr/bin")
+	_, err := runCmd(t, "quality", "--gt", "x", "--dir", filepath.Join(dir, "w"), "--w", "8", "--h", "8")
+	wantErr(t, nil, err, "no psnr/ssim")
 }
 
 func TestSpeed(t *testing.T) {
@@ -266,10 +275,16 @@ func TestSpeed(t *testing.T) {
 
 func TestSpeedRefusals(t *testing.T) {
 	fakeBin(t)
-	for _, a := range [][]string{{"speed", "--frames", "0"}, {"speed", "--rounds", "0"}, {"speed", "x"}} {
-		if _, err := runCmd(t, a...); err == nil {
-			t.Errorf("%v accepted", a)
-		}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"speed", "--frames", "0"}, "must be positive"},
+		{[]string{"speed", "--rounds", "0"}, "must be positive"},
+		{[]string{"speed", "x"}, "unknown command"},
+	} {
+		_, err := runCmd(t, c.args...)
+		wantErr(t, c.args, err, c.want)
 	}
 	// ffmpeg that prints no bench line.
 	dir := t.TempDir()
@@ -277,9 +292,8 @@ func TestSpeedRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if _, err := runCmd(t, "speed", "--rounds", "1"); err == nil {
-		t.Error("missing bench line accepted")
-	}
+	_, err := runCmd(t, "speed", "--rounds", "1")
+	wantErr(t, nil, err, "no bench line")
 }
 
 func TestWritePNGFailures(t *testing.T) {
