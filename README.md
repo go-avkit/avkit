@@ -27,6 +27,19 @@ model, and converts the payloads each container spells differently.
 |-------------|--------------|
 | `container` | Sniff and demux MP4/ISO-BMFF, Matroska/WebM and MPEG-TS — and, read whole, ADTS, MPEG audio, native FLAC, Ogg, WAV and AVI — into a unified `File`/`Track` model (kind, codec, dimensions, channels, timing); read the samples and per-track configuration of any of them, one file or (MP4, MPEG-TS) a sequence of segments; mux a fragmented or a progressive MP4, a Matroska/WebM file, or an MPEG-TS, from tracks delivered separately; carry WebVTT, SRT, TTML and 3GPP `tx3g` subtitle tracks (and PGS in Matroska), with `SubtitlesAs` converting between `tx3g` and `wvtt` in MP4; extract one audio track as an audio-only file (ADTS, MP3/MP2, FLAC, Ogg, WAV) with `NewAudioWriter` or the `AudioOutput` option; copy, cut, join, concatenate and drop tracks with `Remux`, `Cut`, `Join` and `Concat`; read and write file metadata and cover art; read, write and carry chapters (MP4 `chpl` and QuickTime chapter track, Matroska `Chapters`), cut and concatenated with their times moved; and rewrite an HEVC track's sample entry to `hvc1` with `ConformHVC1`. No re-encoding anywhere. |
 
+`vp8enc`, the pure-Go VP8/WebM writer, is faster when the final program is built
+with `GOEXPERIMENT=simd` (amd64 AVX2, arm64; Go 1.27): its output is byte-identical
+and its speed is up to 3.6x. A library cannot set the experiment for its importers.
+
+| 720p, 800 kbit/s, one core | scalar (plain build) | `GOEXPERIMENT=simd` | gain |
+|----------------------------|----------------------|---------------------|------|
+| good, `CPUUsed` 4          | 40 fps               | 146 fps             | 3.6x |
+| default (`CPUUsed` 5)      | 259 fps              | 423 fps             | 1.6x |
+
+```sh
+GOEXPERIMENT=simd go build ./...
+```
+
 ### Why `ConformHVC1` is there
 
 An HEVC track in an MP4 may declare itself `hev1` or `hvc1`. The two differ in

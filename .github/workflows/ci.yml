@@ -136,6 +136,29 @@ jobs:
           go-version: '1.27.4'
       - run: go env GOARCH && go test ./...
 
+  # govpx (vp8enc) has Go 1.27 simd/archsimd kernels that are compiled only under
+  # GOEXPERIMENT=simd (amd64 AVX2, arm64); the lanes above run its scalar fallback.
+  # This lane runs the whole suite with the experiment on both architectures, and
+  # vp8enc's TestOutputIsTheSameScalarAndSIMD holds one output hash for both builds.
+  # A library cannot set GOEXPERIMENT for its importers: README, vp8enc package doc.
+  simd:
+    name: test, GOEXPERIMENT=simd (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.4'
+      - run: go version && go env GOARCH GOEXPERIMENT
+      - run: go vet ./...
+      - run: go test ./...
+
   # The one 32-bit target. 386 runs natively on the amd64 runner, without qemu,
   # and it is where int and uint are 32 bits wide: a length converted to int
   # before it is compared, or a sum done in uint, wraps only here. The L8
