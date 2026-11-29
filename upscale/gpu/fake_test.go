@@ -195,7 +195,7 @@ func refuses(t *testing.T, what string, want error, fn func() error) {
 	t.Helper()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("%s: panicked: %v", what, r)
+			t.Errorf("%s: raised a runtime error instead of an error value: %v", what, r)
 		}
 	}()
 	if err := fn(); !errors.Is(err, want) {
