@@ -90,15 +90,6 @@ func easuPixel(p *planes, base int, ppx, ppy float32) (outR, outG, outB float32)
 	iE, iF, iG, iH := base-1, base, base+1, base+2
 	iI, iJ, iK, iL := base+s-1, base+s, base+s+1, base+s+2
 	iN, iO := base+2*s, base+2*s+1
-	// The result is clamped to the range of the four nearest pixels (f, g,
-	// j, k); when they are equal in every channel the range is a point and
-	// the result is that colour exactly, so no direction or weight is needed.
-	r0, g0, b0 := p.r[iF], p.g[iF], p.b[iF]
-	if p.r[iG] == r0 && p.r[iJ] == r0 && p.r[iK] == r0 &&
-		p.g[iG] == g0 && p.g[iJ] == g0 && p.g[iK] == g0 &&
-		p.b[iG] == b0 && p.b[iJ] == b0 && p.b[iK] == b0 {
-		return r0, g0, b0
-	}
 	l := p.l
 	bL, cL, eL, fL, gL, hL := l[iB], l[iC], l[iE], l[iF], l[iG], l[iH]
 	iL_, jL, kL, lL, nL, oL := l[iI], l[iJ], l[iK], l[iL], l[iN], l[iO]
@@ -136,9 +127,9 @@ func easuPixel(p *planes, base int, ppx, ppy float32) (outR, outG, outB float32)
 	}
 	rcp := 1 / aW
 	// Dering against the four nearest: f, g, j, k.
-	r := clamp4(aR*rcp, r0, p.r[iG], p.r[iJ], p.r[iK])
-	g := clamp4(aG*rcp, g0, p.g[iG], p.g[iJ], p.g[iK])
-	b := clamp4(aB*rcp, b0, p.b[iG], p.b[iJ], p.b[iK])
+	r := clamp4(aR*rcp, p.r[iF], p.r[iG], p.r[iJ], p.r[iK])
+	g := clamp4(aG*rcp, p.g[iF], p.g[iG], p.g[iJ], p.g[iK])
+	b := clamp4(aB*rcp, p.b[iF], p.b[iG], p.b[iJ], p.b[iK])
 	return r, g, b
 }
 
