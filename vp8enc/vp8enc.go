@@ -21,6 +21,23 @@
 // A rendered user interface changes little from one frame to the next, which
 // is the case the encoder's inter and skip modes are for: Options.ScreenContent
 // turns on its screen-content tuning.
+//
+// # Build with GOEXPERIMENT=simd
+//
+// govpx has Go 1.27 SIMD kernels (amd64 AVX2, arm64) that are compiled only
+// when the final program is built with GOEXPERIMENT=simd; a plain go build runs
+// its scalar fallbacks. A library cannot set the experiment for its importers,
+// so the choice is the caller's:
+//
+//	GOEXPERIMENT=simd go build ./...
+//
+// The output is byte-identical (the test TestOutputIsTheSameScalarAndSIMD runs
+// in both builds against one hash); only the speed changes. Measured at 720p,
+// 800 kbit/s, one core of a 9th-generation core:
+//
+//	preset                 scalar     simd     gain
+//	good, CPUUsed 4        40 fps     146 fps  3.6x
+//	default (CPUUsed 5)    259 fps    423 fps  1.6x
 package vp8enc
 
 import (
