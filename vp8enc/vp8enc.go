@@ -33,7 +33,7 @@
 //
 // The output is byte-identical (the test TestOutputIsTheSameScalarAndSIMD runs
 // in both builds against one hash); only the speed changes. Measured at 720p,
-// 800 kbit/s, one core of a 9th-generation core:
+// 800 kbit/s, one core of an AMD Ryzen 9 7950X (Zen 4):
 //
 //	preset                 scalar     simd     gain
 //	good, CPUUsed 4        40 fps     146 fps  3.6x
