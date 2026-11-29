@@ -143,7 +143,9 @@ func run(w io.Writer, profile, cpuinfo string, needs []string) error {
 			}
 			if !flags[flag] {
 				excuse[file] = flag
+				continue
 			}
+			fmt.Fprintf(w, "covgate: this CPU has %s: %s is held like the rest\n", flag, file)
 		}
 	}
 	var total, hit, red int

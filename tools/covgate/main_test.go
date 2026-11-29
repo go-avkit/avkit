@@ -56,7 +56,8 @@ func TestGate(t *testing.T) {
 		want               string
 	}{
 		{"full, no excuse asked", full, "", nil, true, "7 of 7 statements ran"},
-		{"full, AVX-512 present", full, x86With, []string{need}, true, "7 of 7"},
+		{"full, AVX-512 present", full, x86With, []string{need}, true,
+			"this CPU has avx512f: upscale/easu_perm_amd64.go is held like the rest"},
 		{"kernel unmeasured, CPU lacks it", noPerm, x86Without, []string{need}, true,
 			"::warning::4 statement(s) of upscale/easu_perm_amd64.go were NOT measured: this CPU has no avx512f"},
 		{"kernel unmeasured on arm64", noPerm, arm, []string{need}, true, "::warning::4"},

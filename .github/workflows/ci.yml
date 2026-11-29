@@ -212,7 +212,8 @@ jobs:
       # hosted amd64 runner has or lacks from one job to the next: a plain
       # "total = 100%" was green on #149 and red on its merge commit (94.4%).
       # covgate requires every block, and excuses that one file only on a CPU
-      # without avx512f, with a warning that counts what was not measured.
+      # without avx512f, with a warning that counts what was not measured; with
+      # avx512f it says that the file is held like the rest.
       - name: upscale coverage gate, vector lane
         run: |
           go test -coverprofile=cover-simd.out ./upscale
