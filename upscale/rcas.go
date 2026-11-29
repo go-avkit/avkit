@@ -1,0 +1,118 @@
+package upscale
+
+// Port of FsrRcasF (ffx_fsr1.h, 32-bit float path, no denoise, no alpha
+// pass-through), Copyright (c) 2021 Advanced Micro Devices, Inc., MIT
+// licence (LICENSE-FSR1.txt).
+
+import "math"
+
+// rcasLimit is FSR_RCAS_LIMIT.
+const rcasLimit = 0.25 - 1.0/16.0
+
+// nmax is max() as GPUs evaluate it: a NaN operand yields the other one.
+// The reference divides by 4*max(ring) which is 0 on a black ring, so
+// 0*inf = NaN does occur and must not poison the lobe.
+func nmax(a, b float32) float32 {
+	if a != a {
+		return b
+	}
+	if b != b {
+		return a
+	}
+	return max(a, b)
+}
+
+// rcasRow sharpens one output row from the rows above (u), at (m) and
+// below (d), clamping at the left and right edges.
+func rcasRow(w int, sharp float32, ur, ug, ub, mr, mg, mb, dr, dg, db, outR, outG, outB []float32) {
+	for x := 0; x < w; x++ {
+		xl, xr := max(x-1, 0), min(x+1, w-1)
+		bR, bG, bB := ur[x], ug[x], ub[x]
+		dR, dG, dB := mr[xl], mg[xl], mb[xl]
+		eR, eG, eB := mr[x], mg[x], mb[x]
+		fR, fG, fB := mr[xr], mg[xr], mb[xr]
+		hR, hG, hB := dr[x], dg[x], db[x]
+		mn4R, mn4G, mn4B := min(min(bR, dR), min(fR, hR)), min(min(bG, dG), min(fG, hG)), min(min(bB, dB), min(fB, hB))
+		mx4R, mx4G, mx4B := max(max(bR, dR), max(fR, hR)), max(max(bG, dG), max(fG, hG)), max(max(bB, dB), max(fB, hB))
+		hitMinR := min(mn4R, eR) * (1 / (4 * mx4R))
+		hitMinG := min(mn4G, eG) * (1 / (4 * mx4G))
+		hitMinB := min(mn4B, eB) * (1 / (4 * mx4B))
+		hitMaxR := (1 - max(mx4R, eR)) * (1 / (4*mn4R - 4))
+		hitMaxG := (1 - max(mx4G, eG)) * (1 / (4*mn4G - 4))
+		hitMaxB := (1 - max(mx4B, eB)) * (1 / (4*mn4B - 4))
+		lobeR := nmax(-hitMinR, hitMaxR)
+		lobeG := nmax(-hitMinG, hitMaxG)
+		lobeB := nmax(-hitMinB, hitMaxB)
+		lobe := nmax(-rcasLimit, min(nmax(nmax(lobeR, lobeG), lobeB), 0)) * sharp
+		rcp := rcpMed(4*lobe + 1)
+		outR[x] = (lobe*bR + lobe*dR + lobe*hR + lobe*fR + eR) * rcp
+		outG[x] = (lobe*bG + lobe*dG + lobe*hG + lobe*fG + eG) * rcp
+		outB[x] = (lobe*bB + lobe*dB + lobe*hB + lobe*fB + eB) * rcp
+	}
+}
+
+// rcasScale converts stops of attenuation to the linear constant
+// (FsrRcasCon).
+func rcasScale(stops float32) float32 {
+	return float32(math.Exp2(float64(-stops)))
+}
+
+type rowBuf struct{ r, g, b []float32 }
+
+func newRow(w int) rowBuf {
+	s := make([]float32, 3*w)
+	return rowBuf{s[:w:w], s[w : 2*w : 2*w], s[2*w:]}
+}
+
+// run executes EASU then (when sharp >= 0) RCAS, streaming one output row
+// at a time to emit. a is nil for opaque sources.
+func run(p *planes, ow, oh int, sharp float32, emit func(y int, r, g, b, a []float32)) {
+	ax, ay := newAxis(p.w, ow), newAxis(p.h, oh)
+	var alpha []float32
+	if p.a != nil {
+		alpha = make([]float32, ow)
+	}
+	easuRow := func(oy int, dst rowBuf) {
+		fy, py := int(ay.fp[oy]), ay.pp[oy]
+		for ox := 0; ox < ow; ox++ {
+			dst.r[ox], dst.g[ox], dst.b[ox] = easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
+		}
+	}
+	// Bilinear alpha at the same sample position as the colour.
+	alphaFor := func(oy int) []float32 {
+		if alpha == nil {
+			return nil
+		}
+		fy, py := int(ay.fp[oy]), ay.pp[oy]
+		r0, r1 := p.at(0, fy), p.at(0, fy+1)
+		for ox := 0; ox < ow; ox++ {
+			fx, px := int(ax.fp[ox]), ax.pp[ox]
+			top := p.a[r0+fx]*(1-px) + p.a[r0+fx+1]*px
+			bot := p.a[r1+fx]*(1-px) + p.a[r1+fx+1]*px
+			alpha[ox] = top*(1-py) + bot*py
+		}
+		return alpha
+	}
+	if sharp < 0 {
+		row := newRow(ow)
+		for oy := 0; oy < oh; oy++ {
+			easuRow(oy, row)
+			emit(oy, row.r, row.g, row.b, alphaFor(oy))
+		}
+		return
+	}
+	k := rcasScale(sharp)
+	// Ring of three EASU rows, plus the sharpened output row.
+	ring := [3]rowBuf{newRow(ow), newRow(ow), newRow(ow)}
+	out := newRow(ow)
+	computed := -1
+	for oy := 0; oy < oh; oy++ {
+		for computed < min(oy+1, oh-1) {
+			computed++
+			easuRow(computed, ring[computed%3])
+		}
+		u, m, d := ring[max(oy-1, 0)%3], ring[oy%3], ring[min(oy+1, oh-1)%3]
+		rcasRow(ow, k, u.r, u.g, u.b, m.r, m.g, m.b, d.r, d.g, d.b, out.r, out.g, out.b)
+		emit(oy, out.r, out.g, out.b, alphaFor(oy))
+	}
+}
