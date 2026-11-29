@@ -83,12 +83,14 @@ func OpenOptions(opt *upscale.Options) (*Scaler, error) {
 	if opt.Sharpness != opt.Sharpness || opt.Sharpness > 64 {
 		return nil, upscale.ErrSharp
 	}
-	b, err := openBackend()
+	b, err := openBackendFn()
 	if err != nil {
 		return nil, err
 	}
-	return &Scaler{opt: *opt, b: b}, nil
+	return newScaler(b, opt), nil
 }
+
+func newScaler(b backend, opt *upscale.Options) *Scaler { return &Scaler{opt: *opt, b: b} }
 
 // Backend names the API in use ("metal" or "vulkan") and the device.
 func (s *Scaler) Backend() string { return s.b.name() }
@@ -124,14 +126,8 @@ func checkSizes(sw, sh, ow, oh int) error {
 // opaque reports whether src has no transparent pixel; an image type that
 // cannot say is taken as not.
 func opaque(src image.Image) bool {
-	if o, ok := src.(interface{ Opaque() bool }); ok {
-		return o.Opaque()
-	}
-	switch src.(type) {
-	case *image.YCbCr, *image.Gray:
-		return true
-	}
-	return false
+	o, ok := src.(interface{ Opaque() bool })
+	return ok && o.Opaque()
 }
 
 // Upscale scales src to the size of dst and writes the result into dst, with

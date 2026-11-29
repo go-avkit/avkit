@@ -16,8 +16,14 @@ type metalBackend struct {
 	ow, oh     int
 }
 
-func openMetal() (backend, error) {
-	dev, err := metal.Default()
+// metalDefault is replaced by the tests.
+var metalDefault = metal.Default
+
+func openMetal() (backend, error) { return openMetalWith(mslSource, "easu", "rcas") }
+
+// openMetalWith compiles src and takes the two kernels by name.
+func openMetalWith(src, easu, rcas string) (backend, error) {
+	dev, err := metalDefault()
 	if err != nil {
 		if errors.Is(err, metal.ErrUnsupported) || errors.Is(err, metal.ErrNoDevice) {
 			return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
@@ -25,19 +31,22 @@ func openMetal() (backend, error) {
 		return nil, err
 	}
 	b := &metalBackend{dev: dev}
-	if b.lib, err = dev.Compile(mslSource); err != nil {
-		b.close()
-		return nil, err
-	}
-	if b.easu, err = b.lib.Pipeline("easu"); err != nil {
-		b.close()
-		return nil, err
-	}
-	if b.rcas, err = b.lib.Pipeline("rcas"); err != nil {
+	if err = b.compile(src, easu, rcas); err != nil {
 		b.close()
 		return nil, err
 	}
 	return b, nil
+}
+
+func (b *metalBackend) compile(src, easu, rcas string) (err error) {
+	if b.lib, err = b.dev.Compile(src); err != nil {
+		return err
+	}
+	if b.easu, err = b.lib.Pipeline(easu); err != nil {
+		return err
+	}
+	b.rcas, err = b.lib.Pipeline(rcas)
+	return err
 }
 
 func (b *metalBackend) name() string { return "metal: " + b.dev.Name() }
@@ -51,25 +60,21 @@ func (b *metalBackend) release() {
 	b.srcB, b.eB, b.outB = nil, nil, nil
 }
 
-func (b *metalBackend) setup(sw, sh, ow, oh int, floatOut bool) (err error) {
+func (b *metalBackend) setup(sw, sh, ow, oh int, floatOut bool) error {
 	b.release()
-	defer func() {
-		if err != nil {
-			b.release()
-		}
-	}()
 	outPx := 4
 	if floatOut {
 		outPx = 16
 	}
-	if b.srcB, err = b.dev.NewBuffer(4 * sw * sh); err != nil {
-		return err
-	}
-	if b.eB, err = b.dev.NewBuffer(16 * ow * oh); err != nil {
-		return err
-	}
-	if b.outB, err = b.dev.NewBuffer(outPx * ow * oh); err != nil {
-		return err
+	for _, a := range []struct {
+		buf  **metal.Buffer
+		size int
+	}{{&b.srcB, 4 * sw * sh}, {&b.eB, 16 * ow * oh}, {&b.outB, outPx * ow * oh}} {
+		var err error
+		if *a.buf, err = b.dev.NewBuffer(a.size); err != nil {
+			b.release()
+			return err
+		}
 	}
 	b.ow, b.oh = ow, oh
 	return nil
