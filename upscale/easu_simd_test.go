@@ -30,6 +30,26 @@ func TestPackOpaqueVec(t *testing.T) {
 	}
 }
 
+// TestLumaVec: the vector luma has the bits of the scalar one (halving is
+// exact), for lengths on both sides of the vector length.
+func TestLumaVec(t *testing.T) {
+	rng := rand.New(rand.NewSource(11))
+	for n := 0; n <= 70; n++ {
+		r, g, b := make([]float32, n), make([]float32, n), make([]float32, n)
+		for i := range r {
+			r[i], g[i], b[i] = rng.Float32(), rng.Float32(), rng.Float32()
+		}
+		want, got := make([]float32, n), make([]float32, n)
+		lumaRow(want, r, g, b)
+		lumaRowVec(got, r, g, b)
+		for i := range want {
+			if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+				t.Fatalf("n=%d i=%d: vector %v, scalar %v", n, i, got[i], want[i])
+			}
+		}
+	}
+}
+
 // TestScalarKernelsStillRun swaps the scalar kernels back in, so that the
 // vector lane's coverage gate also covers the fallback used on hardware
 // without a wide enough vector, and checks both pipelines agree to one level.

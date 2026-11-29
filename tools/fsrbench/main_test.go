@@ -72,6 +72,8 @@ for a; do last="$a"; done
 case "$all" in
 *-benchmark*)
   case "$all" in
+  *threads=16*) echo "bench: utime=2.000s stime=0.100s rtime=0.500s";;
+  *filter_threads\ 16*) echo "bench: utime=1.000s stime=0.100s rtime=0.200s";;
   *scale=*) echo "bench: utime=2.000s";;
   *) echo "bench: utime=1.000s";;
   esac;;
@@ -271,6 +273,14 @@ func TestSpeed(t *testing.T) {
 	if err != nil || !strings.Contains(out, "lanczos\t10.00") {
 		t.Errorf("taskset path: %v %s", err, out)
 	}
+	// Sixteen threads: elapsed time, (0.5 s - 0.2 s) / 100 frames = 3 ms.
+	out, err = runCmd(t, "speed", "--frames", "100", "--rounds", "1", "--threads", "16", "--cpus", "0-3")
+	if err != nil || !strings.Contains(out, "lanczos\t3.00") || !strings.Contains(out, "16 thread(s)") || !strings.Contains(out, "elapsed") {
+		t.Errorf("threads path: %v %s", err, out)
+	}
+	// An ffmpeg whose bench line has no elapsed time cannot answer for threads.
+	_, err = runCmd(t, "speed", "--rounds", "1", "--threads", "2")
+	wantErr(t, nil, err, "no bench line with rtime")
 }
 
 func TestSpeedRefusals(t *testing.T) {
@@ -281,6 +291,7 @@ func TestSpeedRefusals(t *testing.T) {
 	}{
 		{[]string{"speed", "--frames", "0"}, "must be positive"},
 		{[]string{"speed", "--rounds", "0"}, "must be positive"},
+		{[]string{"speed", "--threads", "0"}, "must be positive"},
 		{[]string{"speed", "x"}, "unknown command"},
 	} {
 		_, err := runCmd(t, c.args...)

@@ -10,7 +10,10 @@
 // ffmpeg's own psnr and ssim filters against the ground truth.
 //
 // speed: user CPU time per frame of ffmpeg's scale filter on a single
-// thread, with the cost of the source and of the pipeline subtracted. The
+// thread, with the cost of the source and of the pipeline subtracted. With
+// --threads N above 1, ffmpeg runs with -threads 0 -filter_threads N and
+// swscale with threads=N, and the elapsed time is measured instead, the CPU
+// time being the sum over the threads; --cpus pins the run to a CPU list. The
 // upscale side is measured by `go test -bench 720to1080 ./upscale`.
 package main
 
@@ -52,6 +55,7 @@ var (
 	psnrRE   = regexp.MustCompile(`PSNR r:([0-9.]+|inf) g:([0-9.]+|inf) b:([0-9.]+|inf)`)
 	ssimRE   = regexp.MustCompile(`SSIM R:[0-9.]+ \([0-9.]+\) G:[0-9.]+ \([0-9.]+\) B:[0-9.]+ \([0-9.]+\) All:([0-9.]+)`)
 	benchRE  = regexp.MustCompile(`bench: utime=([0-9.]+)s`)
+	rtimeRE  = regexp.MustCompile(`bench: utime=\S+ stime=\S+ rtime=([0-9.]+)s`)
 	infValue = 100.0
 )
 
@@ -81,6 +85,16 @@ func parseUtime(s string) (float64, error) {
 	m := benchRE.FindStringSubmatch(s)
 	if m == nil {
 		return 0, fmt.Errorf("no bench line in ffmpeg output")
+	}
+	return strconv.ParseFloat(m[1], 64)
+}
+
+// parseRtime extracts the elapsed seconds from ffmpeg -benchmark: the measure
+// for several threads, whose user CPU time is the sum over the threads.
+func parseRtime(s string) (float64, error) {
+	m := rtimeRE.FindStringSubmatch(s)
+	if m == nil {
+		return 0, fmt.Errorf("no bench line with rtime in ffmpeg output")
 	}
 	return strconv.ParseFloat(m[1], 64)
 }
@@ -194,17 +208,21 @@ func writePNG(fn string, m image.Image) error {
 }
 
 func speedCmd() *cobra.Command {
-	var w, h, ow, oh, frames, core, rounds int
+	var w, h, ow, oh, frames, core, rounds, threads int
+	var cpus string
 	c := &cobra.Command{
 		Use:          "speed",
-		Short:        "ms per frame of ffmpeg's scale filter, one thread",
+		Short:        "ms per frame of ffmpeg's scale filter, on one thread or several",
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if frames < 1 || rounds < 1 {
-				return fmt.Errorf("--frames and --rounds must be positive")
+			if frames < 1 || rounds < 1 || threads < 1 {
+				return fmt.Errorf("--frames, --rounds and --threads must be positive")
 			}
-			return speed(cmd, w, h, ow, oh, frames, core, rounds)
+			if cpus == "" && core >= 0 {
+				cpus = strconv.Itoa(core)
+			}
+			return speed(cmd, w, h, ow, oh, frames, cpus, rounds, threads)
 		},
 	}
 	f := c.Flags()
@@ -215,29 +233,37 @@ func speedCmd() *cobra.Command {
 	f.IntVar(&frames, "frames", 300, "frames")
 	f.IntVar(&core, "core", -1, "pin to this core with taskset (Linux), -1 for none")
 	f.IntVar(&rounds, "rounds", 5, "interleaved rounds")
+	f.IntVar(&threads, "threads", 1, "threads of the scaler: above 1, ffmpeg gets -threads 0 -filter_threads N, swscale threads=N, and elapsed time is measured")
+	f.StringVar(&cpus, "cpus", "", "pin to this taskset CPU list (Linux), e.g. 0-12,14-28; overrides --core")
 	return c
 }
 
-func speed(cmd *cobra.Command, w, h, ow, oh, frames, core, rounds int) error {
+func speed(cmd *cobra.Command, w, h, ow, oh, frames int, cpus string, rounds, threads int) error {
+	// One thread: user CPU time, which a busy machine inflates least. Several:
+	// elapsed time, the CPU time being the sum over the threads.
+	parse, what, th, sws := parseUtime, "utime", []string{"1", "1"}, ""
+	if threads > 1 {
+		parse, what, th, sws = parseRtime, "elapsed", []string{"0", strconv.Itoa(threads)}, ":threads="+strconv.Itoa(threads)
+	}
 	run := func(vf string) (float64, error) {
-		a := []string{"-benchmark", "-threads", "1", "-filter_threads", "1", "-f", "lavfi", "-i",
+		a := []string{"-benchmark", "-threads", th[0], "-filter_threads", th[1], "-f", "lavfi", "-i",
 			fmt.Sprintf("testsrc2=size=%dx%d:rate=60", w, h), "-frames:v", strconv.Itoa(frames), "-vf", vf, "-f", "null", "-"}
 		name, argv := "ffmpeg", append([]string{"-hide_banner", "-nostdin"}, a...)
-		if core >= 0 {
-			name, argv = "taskset", append([]string{"-c", strconv.Itoa(core), "ffmpeg"}, argv...)
+		if cpus != "" {
+			name, argv = "taskset", append([]string{"-c", cpus, "ffmpeg"}, argv...)
 		}
 		b, err := exec.Command(name, argv...).CombinedOutput()
 		if err != nil {
 			return 0, fmt.Errorf("%v: %w\n%s", argv, err, b)
 		}
-		return parseUtime(string(b))
+		return parse(string(b))
 	}
 	type cfg struct{ name, vf string }
 	base := cfg{"base", "format=rgba"}
 	cfgs := []cfg{
-		{"bilinear", fmt.Sprintf("scale=%d:%d:flags=bilinear,format=rgba", ow, oh)},
-		{"bicubic", fmt.Sprintf("scale=%d:%d:flags=bicubic,format=rgba", ow, oh)},
-		{"lanczos", fmt.Sprintf("scale=%d:%d:flags=lanczos,format=rgba", ow, oh)},
+		{"bilinear", fmt.Sprintf("scale=%d:%d:flags=bilinear%s,format=rgba", ow, oh, sws)},
+		{"bicubic", fmt.Sprintf("scale=%d:%d:flags=bicubic%s,format=rgba", ow, oh, sws)},
+		{"lanczos", fmt.Sprintf("scale=%d:%d:flags=lanczos%s,format=rgba", ow, oh, sws)},
 	}
 	best := map[string]float64{}
 	for r := 0; r < rounds; r++ {
@@ -252,7 +278,7 @@ func speed(cmd *cobra.Command, w, h, ow, oh, frames, core, rounds int) error {
 		}
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "ffmpeg scale %dx%d -> %dx%d, rgba out, 1 thread, best of %d, ms/frame (utime minus source and conversion):\n", w, h, ow, oh, rounds)
+	fmt.Fprintf(out, "ffmpeg scale %dx%d -> %dx%d, rgba out, %d thread(s), best of %d, ms/frame (%s minus source and conversion):\n", w, h, ow, oh, threads, rounds, what)
 	for _, c := range cfgs {
 		fmt.Fprintf(out, "%s\t%.2f\n", c.name, 1000*(best[c.name]-best["base"])/float64(frames))
 	}

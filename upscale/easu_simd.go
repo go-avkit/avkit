@@ -28,7 +28,19 @@ func useVec() bool { return bc(0).Len() >= 4 }
 func init() {
 	if useVec() {
 		newEasuFn, rcasRowFn, packOpaqueFn = newEasuVec, rcasRowVec, packOpaqueVec
+		lumaRowFn = lumaRowVec
 	}
+}
+
+// lumaRowVec is lumaRow in vectors, the ragged tail by the scalar code.
+func lumaRowVec(l, r, g, b []float32) {
+	n, half := bc(0).Len(), bc(0.5)
+	x := 0
+	for ; x+n <= len(l); x += n {
+		lr := simd.LoadFloat32s(r[x:]).Mul(half).Add(simd.LoadFloat32s(g[x:]))
+		simd.LoadFloat32s(b[x:]).Mul(half).Add(lr).Store(l[x:])
+	}
+	lumaRow(l[x:], r[x:], g[x:], b[x:])
 }
 
 func bc(v float32) simd.Float32s { return simd.BroadcastFloat32s(v) }
@@ -89,13 +101,14 @@ type bandRows [4]*bandRow
 // easuVec is the per-frame state of the vector EASU.
 type easuVec struct {
 	p       *planes
+	gen     uint32    // the picture (planes.gen) the ring was filled from
 	ow, owp int       // output width, and it rounded up to whole vectors
 	n       int       // vector length
 	fx      []int32   // integer position of the "f" tap per output column (padded)
 	ppx     []float32 // fractional position per output column (padded)
 	ring    [4]bandRow
-	sa      [3][]float32  // analysis of the source row being filled, index x+1
-	offx    [12][]float32 // tapDX[k] - ppx per output column (padded)
+	sa      [3][]float32 // analysis of the source row being filled, index x+1
+	offd    [4][]float32 // dx - ppx per output column (padded), for dx -1..2
 	gather  func(s *bandRow, o int)
 	lerp    func(s *bandRow)
 }
@@ -110,10 +123,10 @@ func newEasuState(p *planes, ax axis, ow int) *easuVec {
 		j := min(ox, ow-1) // spare lanes repeat the last pixel
 		e.fx[ox], e.ppx[ox] = ax.fp[j], ax.pp[j]
 	}
-	for k := range e.offx {
-		e.offx[k] = make([]float32, e.owp)
+	for d := range e.offd {
+		e.offd[d] = make([]float32, e.owp)
 		for ox, px := range e.ppx {
-			e.offx[k][ox] = tapDX[k] - px
+			e.offd[d][ox] = float32(d-1) - px
 		}
 	}
 	buf := make([]float32, len(e.ring)*(nCh*4+3)*e.owp)
@@ -188,13 +201,23 @@ func (e *easuVec) lerpScalar(s *bandRow) {
 	}
 }
 
-// tap returns tap k of channel c for the pixels starting at output x0.
-func (rows *bandRows) tap(c, k, x0 int) simd.Float32s {
-	return simd.LoadFloat32s(rows[int(tapDY[k])+1].col[c][int(tapDX[k])+1][x0:])
-}
+// tapCol and tapRow are the column (dx+1) and the row (dy+1) of each tap in
+// the 4x4 footprint.
+var tapCol, tapRow = func() (c, r [12]int) {
+	for k := range c {
+		c[k], r[k] = int(tapDX[k])+1, int(tapDY[k])+1
+	}
+	return
+}()
 
 // row is the easuRower of the vector kernel.
 func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
+	if e.gen != e.p.gen { // the planes hold another picture: the ring is stale
+		e.gen = e.p.gen
+		for i := range e.ring {
+			e.ring[i].y = -1 << 30
+		}
+	}
 	var rows bandRows // source rows fy-1..fy+2
 	for k := range rows {
 		y := fy - 1 + k
@@ -207,8 +230,13 @@ func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
 	rc.one, rc.zero, rc.ppy = bc(1), bc(0), bc(py)
 	rc.ipy = rc.one.Sub(rc.ppy)
 	rc.c04, rc.c2516, rc.c2516m = bc(2.0/5.0), bc(25.0/16.0), bc(25.0/16.0-1.0)
-	for k := range rc.offy {
-		rc.offy[k] = bc(tapDY[k] - py)
+	for d := range rc.offy {
+		rc.offy[d] = bc(float32(d-1) - py)
+	}
+	for k := range tapCol {
+		for c := range rc.tap {
+			rc.tap[c][k] = rows[tapRow[k]].col[c][tapCol[k]]
+		}
 	}
 	for x0 := 0; x0 < e.owp; x0 += e.n {
 		e.block(&rows, &rc, x0, dr, dg, db)
@@ -220,7 +248,8 @@ func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
 type rowConst struct {
 	one, zero, ppy, ipy simd.Float32s
 	c04, c2516, c2516m  simd.Float32s
-	offy                [12]simd.Float32s
+	offy                [4]simd.Float32s   // dy - ppy, for dy -1..2
+	tap                 [nCh][12][]float32 // the row of each tap, per channel
 }
 
 // block computes the pixels x0.. of an output row (one vector's worth).
@@ -248,11 +277,22 @@ func (e *easuVec) block(rows *bandRows, rc *rowConst, x0 int, dr, dg, db []float
 		lob := bc(0.5).Add(bc((1.0/4.0 - 0.04) - 0.5).Mul(ln))
 		clp := vRcpLo(lob)
 
+		// The rotated, stretched offset of a tap is linear in (offx, offy),
+		// and the 12 taps share 4 values of each: the two halves of vx and
+		// of vy are made once per column and once per row of the footprint,
+		// and a tap adds two of them.
+		xx, xy, yx, yy := dirX.Mul(lx), dirY.Mul(lx), dirY.Neg().Mul(ly), dirX.Mul(ly)
+		var vxc, vyc, vxr, vyr [4]simd.Float32s
+		for d := range vxc {
+			o := simd.LoadFloat32s(e.offd[d][x0:])
+			vxc[d], vyc[d] = o.Mul(xx), o.Mul(yx)
+			vxr[d], vyr[d] = rc.offy[d].Mul(xy), rc.offy[d].Mul(yy)
+		}
+
 		aR, aG, aB, aW := zero, zero, zero, zero
-		for k := range tapDX {
-			offx := simd.LoadFloat32s(e.offx[k][x0:])
-			vx := offx.Mul(dirX).Add(rc.offy[k].Mul(dirY)).Mul(lx)
-			vy := offx.Mul(dirY.Neg()).Add(rc.offy[k].Mul(dirX)).Mul(ly)
+		for k := range tapCol {
+			vx := vxc[tapCol[k]].Add(vxr[tapRow[k]])
+			vy := vyc[tapCol[k]].Add(vyr[tapRow[k]])
 			d2 := vx.Mul(vx).Add(vy.Mul(vy)).Min(clp)
 			wB := rc.c04.Mul(d2).Sub(one)
 			wA := lob.Mul(d2).Sub(one)
@@ -260,15 +300,18 @@ func (e *easuVec) block(rows *bandRows, rc *rowConst, x0 int, dr, dg, db []float
 			wA = wA.Mul(wA)
 			wB = rc.c2516.Mul(wB).Sub(rc.c2516m)
 			w := wB.Mul(wA)
-			aR = aR.Add(rows.tap(chR, k, x0).Mul(w))
-			aG = aG.Add(rows.tap(chG, k, x0).Mul(w))
-			aB = aB.Add(rows.tap(chB, k, x0).Mul(w))
+			aR = aR.Add(simd.LoadFloat32s(rc.tap[chR][k][x0:]).Mul(w))
+			aG = aG.Add(simd.LoadFloat32s(rc.tap[chG][k][x0:]).Mul(w))
+			aB = aB.Add(simd.LoadFloat32s(rc.tap[chB][k][x0:]).Mul(w))
 			aW = aW.Add(w)
 		}
 		rcp := one.Div(aW)
-		vFinish(aR, rcp, rows.tap(chR, 4, x0), rows.tap(chR, 9, x0), rows.tap(chR, 3, x0), rows.tap(chR, 6, x0), dr[x0:])
-		vFinish(aG, rcp, rows.tap(chG, 4, x0), rows.tap(chG, 9, x0), rows.tap(chG, 3, x0), rows.tap(chG, 6, x0), dg[x0:])
-		vFinish(aB, rcp, rows.tap(chB, 4, x0), rows.tap(chB, 9, x0), rows.tap(chB, 3, x0), rows.tap(chB, 6, x0), db[x0:])
+		for c, dst := range [nCh][]float32{dr, dg, db} {
+			t := &rc.tap[c]
+			a := [nCh]simd.Float32s{aR, aG, aB}[c]
+			// f, g, j, k are taps 4, 9, 3, 6.
+			vFinish(a, rcp, simd.LoadFloat32s(t[4][x0:]), simd.LoadFloat32s(t[9][x0:]), simd.LoadFloat32s(t[3][x0:]), simd.LoadFloat32s(t[6][x0:]), dst[x0:])
+		}
 	}
 }
 
@@ -315,13 +358,17 @@ func vnmax(a, b simd.Float32s) simd.Float32s {
 }
 
 // rcasRowVec is rcasRow for the whole row: the interior in vectors, the
-// first pixel and the ragged tail by the scalar code (edge clamping).
+// first and the last pixel by the scalar code (edge clamping). The last
+// vector is moved back to end on the last interior pixel, so that it overlaps
+// the one before instead of leaving a ragged tail to the scalar code: a pixel
+// computed twice gets the same value twice (out is not an input).
 func rcasRowVec(w int, sharp float32, u, m, d, out rowBuf) {
 	n := bc(0).Len()
 	x := min(1, w)
 	rcasRow(w, 0, x, sharp, u.r, u.g, u.b, m.r, m.g, m.b, d.r, d.g, d.b, out.r, out.g, out.b)
 	one, four, vsharp := bc(1), bc(4), bc(sharp)
-	for ; x+n+1 <= w; x += n {
+	last := w - 1 - n // where the last whole vector of interior pixels starts
+	for ; x <= last; x = min(x+n, max(last, x+1)) {
 		var lobe simd.Float32s
 		var chans [3]struct{ b, dd, e, f, h simd.Float32s }
 		for c, p := range [3][4][]float32{{u.r, m.r, d.r, out.r}, {u.g, m.g, d.g, out.g}, {u.b, m.b, d.b, out.b}} {
@@ -345,6 +392,9 @@ func rcasRowVec(w int, sharp float32, u, m, d, out rowBuf) {
 			s := chans[c]
 			lobe.Mul(s.b).Add(lobe.Mul(s.dd)).Add(lobe.Mul(s.h)).Add(lobe.Mul(s.f)).Add(s.e).Mul(rcp).Store(o[x:])
 		}
+	}
+	if last >= 1 {
+		x = w - 1
 	}
 	rcasRow(w, x, w, sharp, u.r, u.g, u.b, m.r, m.g, m.b, d.r, d.g, d.b, out.r, out.g, out.b)
 }
