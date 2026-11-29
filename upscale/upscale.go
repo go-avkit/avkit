@@ -110,11 +110,16 @@ var lut8 = func() (t [256]float32) {
 	return
 }()
 
+// vecSlack is at least the widest vector length in floats (AVX-512: 16).
+const vecSlack = 64
+
 func newPlanes(w, h int, alpha bool) *planes {
 	p := &planes{w: w, h: h, stride: w + padLo + padHi}
 	n := p.stride * (h + padLo + padHi)
-	buf := make([]float32, 4*n)
-	p.r, p.g, p.b, p.l = buf[:n:n], buf[n:2*n:2*n], buf[2*n:3*n:3*n], buf[3*n:]
+	// The luma plane keeps vecSlack spare floats past its end (in its capacity),
+	// so that a vector load starting on the last pixels stays inside the buffer.
+	buf := make([]float32, 4*n+vecSlack)
+	p.r, p.g, p.b, p.l = buf[:n:n], buf[n:2*n:2*n], buf[2*n:3*n:3*n], buf[3*n:4*n]
 	for k := range p.tapOff {
 		p.tapOff[k] = int(tapDY[k])*p.stride + int(tapDX[k])
 	}

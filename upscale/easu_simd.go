@@ -128,7 +128,8 @@ func newEasuVec(p *planes, ax axis, ow int) easuRower {
 // columns -1..w (the corners a bilinear footprint can touch).
 func (e *easuVec) analyse(y int) {
 	p := e.p
-	ld := func(x, dy int) simd.Float32s { return simd.LoadFloat32s(p.l[p.at(x, y+dy):]) }
+	l := p.l[:len(p.l)+vecSlack] // the slack newPlanes left past the plane
+	ld := func(x, dy int) simd.Float32s { return simd.LoadFloat32s(l[p.at(x, y+dy):]) }
 	for x := -1; x < p.w+1; x += e.n {
 		dx, dy, ln := vEasuSet(ld(x, -1), ld(x-1, 0), ld(x, 0), ld(x+1, 0), ld(x, 1))
 		dx.Store(e.sa[0][x+1:])
