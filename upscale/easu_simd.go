@@ -89,6 +89,7 @@ type bandRows [4]*bandRow
 // easuVec is the per-frame state of the vector EASU.
 type easuVec struct {
 	p       *planes
+	gen     uint32    // the picture (planes.gen) the ring was filled from
 	ow, owp int       // output width, and it rounded up to whole vectors
 	n       int       // vector length
 	fx      []int32   // integer position of the "f" tap per output column (padded)
@@ -195,6 +196,12 @@ func (rows *bandRows) tap(c, k, x0 int) simd.Float32s {
 
 // row is the easuRower of the vector kernel.
 func (e *easuVec) row(fy int, py float32, dr, dg, db []float32) {
+	if e.gen != e.p.gen { // the planes hold another picture: the ring is stale
+		e.gen = e.p.gen
+		for i := range e.ring {
+			e.ring[i].y = -1 << 30
+		}
+	}
 	var rows bandRows // source rows fy-1..fy+2
 	for k := range rows {
 		y := fy - 1 + k

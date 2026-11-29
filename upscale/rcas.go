@@ -4,7 +4,11 @@ package upscale
 // pass-through), Copyright (c) 2021 Advanced Micro Devices, Inc., MIT
 // licence (LICENSE-FSR1.txt).
 
-import "math"
+import (
+	"image"
+	"math"
+	"sync"
+)
 
 // rcasLimit is FSR_RCAS_LIMIT.
 const rcasLimit = 0.25 - 1.0/16.0
@@ -90,53 +94,121 @@ func newRow(w int) rowBuf {
 	return rowBuf{s[:w:w], s[w : 2*w : 2*w], s[2*w:]}
 }
 
-// run executes EASU then (when sharp >= 0) RCAS, streaming one output row
-// at a time to emit. a is nil for opaque sources.
-func run(p *planes, ow, oh int, sharp float32, emit func(y int, r, g, b, a []float32)) {
-	ax, ay := newAxis(p.w, ow), newAxis(p.h, oh)
-	var alpha []float32
-	if p.a != nil {
-		alpha = make([]float32, ow)
-	}
-	easu := newEasuFn(p, ax, ow)
-	easuRow := func(oy int, dst rowBuf) {
-		easu(int(ay.fp[oy]), ay.pp[oy], dst.r, dst.g, dst.b)
-	}
-	// Bilinear alpha at the same sample position as the colour.
-	alphaFor := func(oy int) []float32 {
-		if alpha == nil {
-			return nil
+// emitFn receives one finished output row; a is nil for opaque sources. The
+// slices are the worker's and are overwritten by its next row. Bands run
+// concurrently, so it is called from several goroutines, each with its own
+// rows y.
+type emitFn func(y int, r, g, b, a []float32)
+
+// worker is what one goroutine needs to compute a band of output rows.
+type worker struct {
+	easu  easuRower
+	ring  [3]rowBuf // EASU rows oy-1..oy+1
+	out   rowBuf    // the sharpened row
+	alpha []float32 // nil for opaque sources
+}
+
+// frame is everything a geometry needs: the source planes, the phase tables
+// of both axes and the workers' buffers. It is reused from picture to
+// picture as long as the geometry holds.
+type frame struct {
+	p      *planes
+	ow, oh int
+	ax, ay axis
+	wk     []*worker
+}
+
+func newFrame(p *planes, ow, oh, workers int) *frame {
+	f := &frame{p: p, ow: ow, oh: oh, ax: newAxis(p.w, ow), ay: newAxis(p.h, oh), wk: make([]*worker, workers)}
+	for i := range f.wk {
+		w := &worker{easu: newEasuFn(p, f.ax, ow), ring: [3]rowBuf{newRow(ow), newRow(ow), newRow(ow)}, out: newRow(ow)}
+		if p.a != nil {
+			w.alpha = make([]float32, ow)
 		}
-		fy, py := int(ay.fp[oy]), ay.pp[oy]
-		r0, r1 := p.at(0, fy), p.at(0, fy+1)
-		for ox := 0; ox < ow; ox++ {
-			fx, px := int(ax.fp[ox]), ax.pp[ox]
-			top := p.a[r0+fx]*(1-px) + p.a[r0+fx+1]*px
-			bot := p.a[r1+fx]*(1-px) + p.a[r1+fx+1]*px
-			alpha[ox] = top*(1-py) + bot*py
-		}
-		return alpha
+		f.wk[i] = w
 	}
+	return f
+}
+
+func (f *frame) easuRow(w *worker, oy int, dst rowBuf) {
+	w.easu(int(f.ay.fp[oy]), f.ay.pp[oy], dst.r, dst.g, dst.b)
+}
+
+// alphaRow is the bilinear alpha of output row oy, at the same sample
+// position as the colour.
+func (f *frame) alphaRow(w *worker, oy int) []float32 {
+	if w.alpha == nil {
+		return nil
+	}
+	p := f.p
+	fy, py := int(f.ay.fp[oy]), f.ay.pp[oy]
+	r0, r1 := p.at(0, fy), p.at(0, fy+1)
+	for ox := range w.alpha {
+		fx, px := int(f.ax.fp[ox]), f.ax.pp[ox]
+		top := p.a[r0+fx]*(1-px) + p.a[r0+fx+1]*px
+		bot := p.a[r1+fx]*(1-px) + p.a[r1+fx+1]*px
+		w.alpha[ox] = top*(1-py) + bot*py
+	}
+	return w.alpha
+}
+
+// band executes EASU then (when sharp >= 0) RCAS for the output rows
+// y0..y1-1, streaming one row at a time to emit.
+//
+// RCAS reads the EASU rows above and below, clamped to the FRAME and not to
+// the band: a band computes the EASU row before its first and after its last
+// itself. An EASU row is a function of the source and of its own index only,
+// so the neighbouring band computes the very same values and the result does
+// not depend on where the bands are cut.
+func (f *frame) band(w *worker, y0, y1 int, sharp float32, emit emitFn) {
 	if sharp < 0 {
-		row := newRow(ow)
-		for oy := 0; oy < oh; oy++ {
-			easuRow(oy, row)
-			emit(oy, row.r, row.g, row.b, alphaFor(oy))
+		for oy := y0; oy < y1; oy++ {
+			f.easuRow(w, oy, w.out)
+			emit(oy, w.out.r, w.out.g, w.out.b, f.alphaRow(w, oy))
 		}
 		return
 	}
 	k := rcasScale(sharp)
-	// Ring of three EASU rows, plus the sharpened output row.
-	ring := [3]rowBuf{newRow(ow), newRow(ow), newRow(ow)}
-	out := newRow(ow)
-	computed := -1
-	for oy := 0; oy < oh; oy++ {
-		for computed < min(oy+1, oh-1) {
+	computed := max(y0-1, 0) - 1
+	for oy := y0; oy < y1; oy++ {
+		for computed < min(oy+1, f.oh-1) {
 			computed++
-			easuRow(computed, ring[computed%3])
+			f.easuRow(w, computed, w.ring[computed%3])
 		}
-		u, m, d := ring[max(oy-1, 0)%3], ring[oy%3], ring[min(oy+1, oh-1)%3]
-		rcasRowFn(ow, k, u, m, d, out)
-		emit(oy, out.r, out.g, out.b, alphaFor(oy))
+		u, m, d := w.ring[max(oy-1, 0)%3], w.ring[oy%3], w.ring[min(oy+1, f.oh-1)%3]
+		rcasRowFn(f.ow, k, u, m, d, w.out)
+		emit(oy, w.out.r, w.out.g, w.out.b, f.alphaRow(w, oy))
 	}
+}
+
+// runWorkers computes the whole picture of finished planes on the given
+// number of goroutines (at least one, at most one per output row).
+func runWorkers(p *planes, ow, oh int, sharp float32, workers int, emit emitFn) {
+	n := workerCount(workers, oh)
+	f := newFrame(p, ow, oh, n)
+	var wg sync.WaitGroup
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.band(f.wk[i], oh*i/n, oh*(i+1)/n, sharp, emit)
+		}()
+	}
+	f.band(f.wk[0], 0, oh/n, sharp, emit)
+	wg.Wait()
+}
+
+// run is runWorkers on the calling goroutine alone.
+func run(p *planes, ow, oh int, sharp float32, emit emitFn) {
+	runWorkers(p, ow, oh, sharp, 1, emit)
+}
+
+// fromImage converts a whole image to finished planes.
+func fromImage(src image.Image) *planes {
+	b := src.Bounds()
+	alpha, _ := srcKind(src)
+	p := newPlanes(b.Dx(), b.Dy(), alpha)
+	p.convert(src, 0, p.h)
+	p.padRows()
+	return p
 }
