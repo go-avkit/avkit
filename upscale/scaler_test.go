@@ -158,6 +158,20 @@ func TestScalerRefusals(t *testing.T) {
 	}
 }
 
+// TestSrcKind: an image that says it is opaque gets no alpha plane, one that
+// says nothing gets one, and only the standard types are read concurrently.
+func TestSrcKind(t *testing.T) {
+	s := scalerSources(4)
+	for name, want := range map[string][2]bool{
+		"ycbcr": {false, true}, "gray": {false, true}, "nrgba": {true, true}, "nrgba-opaque": {false, true},
+		"rgba": {true, true}, "generic": {true, false}, "generic-opaque": {false, false},
+	} {
+		if alpha, conc := srcKind(s[name]); alpha != want[0] || conc != want[1] {
+			t.Errorf("%s: alpha %v concurrent %v, want %v", name, alpha, conc, want)
+		}
+	}
+}
+
 // TestScalerAllocatesNothing: after the first frame of a geometry, a frame
 // costs no allocation, on one worker and on several.
 func TestScalerAllocatesNothing(t *testing.T) {

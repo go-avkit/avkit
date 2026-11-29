@@ -135,11 +135,8 @@ func (f *frame) easuRow(w *worker, oy int, dst rowBuf) {
 }
 
 // alphaRow is the bilinear alpha of output row oy, at the same sample
-// position as the colour.
+// position as the colour: nil, after no work, for an opaque source.
 func (f *frame) alphaRow(w *worker, oy int) []float32 {
-	if w.alpha == nil {
-		return nil
-	}
 	p := f.p
 	fy, py := int(f.ay.fp[oy]), f.ay.pp[oy]
 	r0, r1 := p.at(0, fy), p.at(0, fy+1)

@@ -335,16 +335,13 @@ func Upscale(src image.Image, w, h int, opt *Options) (*image.RGBA, error) {
 	if src == nil {
 		return nil, ErrNilImage
 	}
-	sb := src.Bounds()
-	if err := checkSizes(sb.Dx(), sb.Dy(), w, h); err != nil {
-		return nil, err
-	}
 	s := NewScaler(opt)
-	if err := s.checkSharp(); err != nil {
+	if err := s.check(src, w, h); err != nil {
 		return nil, err
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	return dst, s.Upscale(dst, src)
+	s.upscale(dst, src)
+	return dst, nil
 }
 
 // Scaler upscales frame after frame. It keeps every buffer it needs for the
@@ -381,7 +378,13 @@ func NewScaler(opt *Options) *Scaler {
 	return s
 }
 
-func (s *Scaler) checkSharp() error {
+// check refuses, before anything is allocated, what cannot be scaled: a
+// source or an output outside the limits, a sharpness that is not a number.
+func (s *Scaler) check(src image.Image, ow, oh int) error {
+	sb := src.Bounds()
+	if err := checkSizes(sb.Dx(), sb.Dy(), ow, oh); err != nil {
+		return err
+	}
 	if s.opt.Sharpness != s.opt.Sharpness || s.opt.Sharpness > 64 {
 		return ErrSharp
 	}
@@ -403,14 +406,17 @@ func (s *Scaler) Upscale(dst *image.RGBA, src image.Image) error {
 	if src == nil || dst == nil {
 		return ErrNilImage
 	}
+	if err := s.check(src, dst.Rect.Dx(), dst.Rect.Dy()); err != nil {
+		return err
+	}
+	s.upscale(dst, src)
+	return nil
+}
+
+// upscale is Upscale once the picture has been checked.
+func (s *Scaler) upscale(dst *image.RGBA, src image.Image) {
 	sb, db := src.Bounds(), dst.Bounds()
 	sw, sh, ow, oh := sb.Dx(), sb.Dy(), db.Dx(), db.Dy()
-	if err := checkSizes(sw, sh, ow, oh); err != nil {
-		return err
-	}
-	if err := s.checkSharp(); err != nil {
-		return err
-	}
 	alpha, concurrent := srcKind(src)
 	n := workerCount(s.opt.Workers, oh)
 	if f := s.f; f == nil || f.p.w != sw || f.p.h != sh || f.ow != ow || f.oh != oh || s.alpha != alpha || s.workers != n {
@@ -431,7 +437,6 @@ func (s *Scaler) Upscale(dst *image.RGBA, src image.Image) error {
 	s.converting = false
 	s.fork(n)
 	s.src, s.dst = nil, nil
-	return nil
 }
 
 // fork runs the current phase on n workers, the caller being the first, and
