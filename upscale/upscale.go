@@ -158,6 +158,16 @@ func (p *planes) all() (pl [5][]float32, n int) {
 	return pl, 5
 }
 
+// lumaRowFn computes the FSR luma of one row. Halving is exact, so the vector
+// kernel that replaces it under GOEXPERIMENT=simd gives the same bits.
+var lumaRowFn = lumaRow
+
+func lumaRow(l, r, g, b []float32) {
+	for x := range l {
+		l[x] = b[x]*0.5 + (r[x]*0.5 + g[x])
+	}
+}
+
 // finishRows computes the luma of rows y0..y1-1 and replicates their left
 // and right borders (clamp to edge). Rows are independent of one another.
 func (p *planes) finishRows(y0, y1 int) {
@@ -165,9 +175,7 @@ func (p *planes) finishRows(y0, y1 int) {
 	for y := y0; y < y1; y++ {
 		o := p.at(0, y)
 		r, g, b, l := p.r[o:o+p.w], p.g[o:o+p.w], p.b[o:o+p.w], p.l[o:o+p.w]
-		for x := range l {
-			l[x] = b[x]*0.5 + (r[x]*0.5 + g[x])
-		}
+		lumaRowFn(l, r, g, b)
 		for _, s := range pl[:n] {
 			for i := 1; i <= padLo; i++ {
 				s[o-i] = s[o]
