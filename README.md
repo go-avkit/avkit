@@ -1437,6 +1437,11 @@ AVX2/AVX-512 and NEON; the scalar build is the default and the two agree within
 is an open defect (the 12-tap gather per output pixel dominates), so it suits
 stills, offline work and small frames, not real-time 1080p.
 
+Reproduce both tables with `tools/fsrbench` (its own module; needs `ffmpeg` on the
+PATH): `go run ./tools/fsrbench quality --gt in.png --dir <workdir>` and
+`go run ./tools/fsrbench speed --core 9`; the upscale side of the speed table is
+`GOEXPERIMENT=simd go test -bench 720to1080 ./upscale`.
+
 ## Guarantees
 
 - **Pure Go, CGO=0.** No `libav`, no `exec` to `ffmpeg`.
