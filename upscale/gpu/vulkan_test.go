@@ -259,16 +259,18 @@ func TestVulkanSequence(t *testing.T) {
 	if err := b.setup(1280, 720, 1920, 1080, false); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]int{}
-	for _, o := range f.bufs[1:] {
-		got[o.kind] = len(o.data)
+	// source, EASU result, output, parameters, phase table, in setup's order
+	wantSizes := []int{4 * 1280 * 720, 16 * 1920 * 1080, 4 * 1920 * 1080, 48, 8 * (1920 + 1080)}
+	if len(f.bufs) != 1+len(wantSizes) {
+		t.Fatalf("%d buffers made", len(f.bufs))
 	}
-	wantSizes := map[string]int{"buffer": 48, "device buffer": 16 * 1920 * 1080, "readback buffer": 4 * 1920 * 1080}
-	// "buffer" appears twice (source, parameters): the map keeps the last, 48.
-	for k, v := range wantSizes {
-		if got[k] != v {
-			t.Errorf("%s: %d bytes, want %d", k, got[k], v)
+	for i, want := range wantSizes {
+		if got := len(f.bufs[1+i].data); got != want {
+			t.Errorf("buffer %d (%s): %d bytes, want %d", i, f.bufs[1+i].kind, got, want)
 		}
+	}
+	if !bytes.Equal(b.phB.Bytes(), floatBytes(phaseTable(1280, 720, 1920, 1080))) {
+		t.Error("phase table not filled")
 	}
 	if len(b.src()) != 4*1280*720 || len(b.out()) != 4*1920*1080 {
 		t.Errorf("src %d, out %d bytes", len(b.src()), len(b.out()))
@@ -278,7 +280,7 @@ func TestVulkanSequence(t *testing.T) {
 	}
 	for _, p := range []closer{b.easu, b.rcas} {
 		bound := p.(*fakeObj).binds
-		for i, want := range []vkBuf{b.srcB, b.midB, b.outB, b.parB, b.lutB} {
+		for i, want := range []vkBuf{b.srcB, b.midB, b.outB, b.parB, b.lutB, b.phB} {
 			if bound[uint32(i)] != want {
 				t.Errorf("%s binding %d is not the %d-th buffer", p.(*fakeObj).entry, i, i)
 			}
@@ -332,8 +334,8 @@ func TestVulkanWaitTimesOut(t *testing.T) {
 	if err := b.run(&params{}); err == nil {
 		t.Fatal("a frame the fence did not report done was accepted")
 	}
-	if f.live != 8 { // table, shader, 2 pipelines, 4 buffers: no command buffer or fence left
-		t.Errorf("live objects after a timed-out frame: %d, want 8", f.live)
+	if f.live != 9 { // table, shader, 2 pipelines, 5 buffers: no command buffer or fence left
+		t.Errorf("live objects after a timed-out frame: %d, want 9", f.live)
 	}
 }
 

@@ -102,6 +102,7 @@ type vulkanBackend struct {
 	midB       vkBuf // device-local, the EASU result
 	outB       vkBuf // host-cached, read per frame
 	parB       vkBuf // uniform, 48 bytes
+	phB        vkBuf // phaseTable of the geometry
 	lutB       vkBuf // float32(i)/255, kept for the scaler's life
 	ow, oh     int
 }
@@ -131,6 +132,7 @@ var bindings = []vulkan.Binding{
 	{Binding: 2, Kind: vulkan.StorageBuffer},
 	{Binding: 3, Kind: vulkan.UniformBuffer},
 	{Binding: 4, Kind: vulkan.StorageBuffer},
+	{Binding: 5, Kind: vulkan.StorageBuffer},
 }
 
 func (b *vulkanBackend) compile(src, easu, rcas string) error {
@@ -173,7 +175,7 @@ func (b *vulkanBackend) buf(dst *vkBuf, mk func(uint64, vulkan.BufferUsage) (vkB
 }
 
 func (b *vulkanBackend) release() {
-	for _, buf := range []*vkBuf{&b.srcB, &b.midB, &b.outB, &b.parB} {
+	for _, buf := range []*vkBuf{&b.srcB, &b.midB, &b.outB, &b.parB, &b.phB} {
 		if *buf != nil {
 			(*buf).Close()
 			*buf = nil
@@ -185,7 +187,7 @@ func (b *vulkanBackend) release() {
 func (b *vulkanBackend) bindAll() error {
 	var steps []func() error
 	for _, p := range []closer{b.easu, b.rcas} {
-		for i, buf := range []vkBuf{b.srcB, b.midB, b.outB, b.parB, b.lutB} {
+		for i, buf := range []vkBuf{b.srcB, b.midB, b.outB, b.parB, b.lutB, b.phB} {
 			steps = append(steps, func() error { return b.dev.Bind(p, uint32(i), buf) })
 		}
 	}
@@ -203,6 +205,8 @@ func (b *vulkanBackend) setup(sw, sh, ow, oh int, floatOut bool) error {
 		b.buf(&b.midB, b.dev.NewDeviceBuffer, 16*ow*oh, vulkan.UsageStorage),
 		b.buf(&b.outB, b.dev.NewReadbackBuffer, outPx*ow*oh, vulkan.UsageStorage),
 		b.buf(&b.parB, b.dev.NewBuffer, len(paramBytes(&params{})), vulkan.UsageUniform),
+		b.buf(&b.phB, b.dev.NewBuffer, 8*(ow+oh), vulkan.UsageStorage),
+		func() error { copy(b.phB.Bytes(), floatBytes(phaseTable(sw, sh, ow, oh))); return nil },
 		b.bindAll,
 	)
 	if err == nil {

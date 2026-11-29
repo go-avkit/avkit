@@ -12,7 +12,7 @@ type metalBackend struct {
 	lib        *metal.Library
 	easu, rcas *metal.Pipeline
 	srcB, eB   *metal.Buffer
-	outB       *metal.Buffer
+	outB, phB  *metal.Buffer
 	ow, oh     int
 }
 
@@ -52,12 +52,12 @@ func (b *metalBackend) compile(src, easu, rcas string) (err error) {
 func (b *metalBackend) name() string { return "metal: " + b.dev.Name() }
 
 func (b *metalBackend) release() {
-	for _, buf := range []*metal.Buffer{b.srcB, b.eB, b.outB} {
+	for _, buf := range []*metal.Buffer{b.srcB, b.eB, b.outB, b.phB} {
 		if buf != nil {
 			buf.Close()
 		}
 	}
-	b.srcB, b.eB, b.outB = nil, nil, nil
+	b.srcB, b.eB, b.outB, b.phB = nil, nil, nil, nil
 }
 
 func (b *metalBackend) setup(sw, sh, ow, oh int, floatOut bool) error {
@@ -69,13 +69,14 @@ func (b *metalBackend) setup(sw, sh, ow, oh int, floatOut bool) error {
 	for _, a := range []struct {
 		buf  **metal.Buffer
 		size int
-	}{{&b.srcB, 4 * sw * sh}, {&b.eB, 16 * ow * oh}, {&b.outB, outPx * ow * oh}} {
+	}{{&b.srcB, 4 * sw * sh}, {&b.eB, 16 * ow * oh}, {&b.outB, outPx * ow * oh}, {&b.phB, 8 * (ow + oh)}} {
 		var err error
 		if *a.buf, err = b.dev.NewBuffer(a.size); err != nil {
 			b.release()
 			return err
 		}
 	}
+	copy(b.phB.Bytes(), floatBytes(phaseTable(sw, sh, ow, oh)))
 	b.ow, b.oh = ow, oh
 	return nil
 }
@@ -89,6 +90,7 @@ func (b *metalBackend) run(p *params) error {
 		e.Buffer(0, b.srcB)
 		e.Buffer(1, b.eB)
 		metal.Constant(e, 2, p)
+		e.Buffer(3, b.phB)
 		e.Dispatch(b.ow, b.oh)
 		e.Use(b.rcas)
 		e.Buffer(0, b.eB)

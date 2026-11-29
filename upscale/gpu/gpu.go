@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	"github.com/go-avkit/avkit/upscale"
+	"github.com/go-avkit/avkit/upscale/fsrref"
 )
 
 // ErrUnsupported is returned (wrapped) by Open when no GPU backend can run:
@@ -189,7 +190,24 @@ func (s *Scaler) params(sw, sh, ow, oh int, floatOut bool) params {
 	return p
 }
 
-// axis is FsrEasuCon for one axis: output sample i is at i*scale+off.
+// phaseTable is the source position of every output column then every output
+// row, as float32 pairs (floor, fraction), from fsrref.Phase: exact in
+// integers on the host, because computed in floats the position is an exact
+// integer for odd:odd reduced ratios and the floor is then decided by rounding.
+// Column x is at pair x, row y at pair ow+y.
+func phaseTable(sw, sh, ow, oh int) []float32 {
+	t := make([]float32, 0, 2*(ow+oh))
+	for _, a := range [2][2]int{{sw, ow}, {sh, oh}} {
+		for i := 0; i < a[1]; i++ {
+			f, num, den := fsrref.Phase(a[0], a[1], i)
+			t = append(t, float32(f), float32(float64(num)/float64(den)))
+		}
+	}
+	return t
+}
+
+// axis is FsrEasuCon for one axis: output sample i is at i*scale+off. The
+// kernels no longer read it (phaseTable replaced it); it stays in params.
 func axis(in, out int) (scale, off float32) {
 	rcp := float32(1) / float32(out)
 	scale = float32(in) * rcp

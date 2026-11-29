@@ -12,8 +12,11 @@ package gpu
 // rounded (Vulkan allows 2.5 ulp), and EASU turns one ulp of a luma into a
 // visible difference where two lumas are nearly equal.
 //
-// All five buffers are declared for both entry points (the pipelines bind the
-// same five), and the only subset constructs used are the ones docs/SPIRV.md
+// The sample position of each output column and row is a host table (binding
+// 5, phaseTable): its floor and fraction are computed in integers, exactly.
+//
+// All six buffers are declared for both entry points (the pipelines bind the
+// same six), and the only subset constructs used are the ones docs/SPIRV.md
 // of go-gfx/wgsl lists: no local arrays, no vector comparisons, no pointers.
 const wgslSource = `
 struct P {
@@ -28,6 +31,7 @@ struct P {
 @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
 @group(0) @binding(3) var<uniform> p: P;
 @group(0) @binding(4) var<storage, read> lut: array<f32>;
+@group(0) @binding(5) var<storage, read> ph: array<f32>;
 
 fn rcpLo(a: f32) -> f32 { return bitcast<f32>(0x7ef07ebbu - bitcast<u32>(a)); }
 fn rsqLo(a: f32) -> f32 { return bitcast<f32>(0x5f347d74u - (bitcast<u32>(a) >> 1u)); }
@@ -77,12 +81,10 @@ fn hi4(a: f32, b: f32, c: f32, d: f32) -> f32 { return max(max(a, b), max(c, d))
 @compute @workgroup_size(8, 8, 1)
 fn easu(@builtin(global_invocation_id) id: vec3<u32>) {
 	if (id.x >= p.ow || id.y >= p.oh) { return; }
-	let px = f32(id.x) * p.sx + p.ox;
-	let py = f32(id.y) * p.sy + p.oy;
-	let fpx = floor(px);
-	let fpy = floor(py);
-	let ppx = px - fpx;
-	let ppy = py - fpy;
+	let fpx = ph[2u * id.x];
+	let ppx = ph[2u * id.x + 1u];
+	let fpy = ph[2u * (p.ow + id.y)];
+	let ppy = ph[2u * (p.ow + id.y) + 1u];
 	let fx = i32(fpx);
 	let fy = i32(fpy);
 

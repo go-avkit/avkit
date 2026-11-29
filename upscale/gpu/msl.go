@@ -71,12 +71,12 @@ inline float3 clamp4(float3 v, float3 a, float3 b, float3 c, float3 d) {
 }
 
 kernel void easu(device const uint *src [[buffer(0)]], device float4 *dst [[buffer(1)]],
-                 constant P &p [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+                 constant P &p [[buffer(2)]], device const float *ph [[buffer(3)]],
+                 uint2 id [[thread_position_in_grid]]) {
 	if (id.x >= p.ow || id.y >= p.oh) return;
-	float px = float(id.x) * p.sx + p.ox;
-	float py = float(id.y) * p.sy + p.oy;
-	float fpx = floor(px), fpy = floor(py);
-	float ppx = px - fpx, ppy = py - fpy;
+	// the position is a host table (phaseTable): floor and fraction, exact
+	float fpx = ph[2 * id.x], ppx = ph[2 * id.x + 1];
+	float fpy = ph[2 * (p.ow + id.y)], ppy = ph[2 * (p.ow + id.y) + 1];
 	int fx = int(fpx), fy = int(fpy);
 
 	// b c / e f g h / i j k l / n o
