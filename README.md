@@ -1430,10 +1430,12 @@ PSNR on some.
 
 Speed, one core of a Ryzen 9 7950X (load about 2), 1280x720 to 1920x1080, ms per
 frame: ffmpeg 6.1.1 `scale` bilinear 3.3, bicubic 2.0, lanczos 2.8 (source and
-conversion subtracted) against `upscale` 239 (EASU alone 191); 1080p to 2160p takes
-935 ms. **This is scalar Go and about 90 times slower than ffmpeg's SIMD scaler:
-it is an open defect** (a vector kernel is tracked in the repository's issues), so
-for now it suits stills, offline work and small frames, not real-time 1080p.
+conversion subtracted) against `upscale` 242 scalar (EASU alone 193) and **82 with
+`GOEXPERIMENT=simd`** (EASU alone 73), the portable Go 1.27 `simd` package on
+AVX2/AVX-512 and NEON; the scalar build is the default and the two agree within
+`ErrorBound`. Still about 30 times slower than ffmpeg's hand-written scaler, which
+is an open defect (the 12-tap gather per output pixel dominates), so it suits
+stills, offline work and small frames, not real-time 1080p.
 
 ## Guarantees
 

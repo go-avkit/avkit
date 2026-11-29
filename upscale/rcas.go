@@ -19,36 +19,54 @@ func nmax(a, b float32) float32 {
 	if b != b {
 		return a
 	}
-	return max(a, b)
+	return fmax(a, b)
 }
 
 // rcasRow sharpens one output row from the rows above (u), at (m) and
-// below (d), clamping at the left and right edges.
-func rcasRow(w int, sharp float32, ur, ug, ub, mr, mg, mb, dr, dg, db, outR, outG, outB []float32) {
-	for x := 0; x < w; x++ {
+// below (d), clamping at the left and right edges. It handles the pixels
+// lo..hi-1 of a row w pixels wide.
+func rcasRow(w, lo, hi int, sharp float32, ur, ug, ub, mr, mg, mb, dr, dg, db, outR, outG, outB []float32) {
+	for x := lo; x < hi; x++ {
 		xl, xr := max(x-1, 0), min(x+1, w-1)
 		bR, bG, bB := ur[x], ug[x], ub[x]
 		dR, dG, dB := mr[xl], mg[xl], mb[xl]
 		eR, eG, eB := mr[x], mg[x], mb[x]
 		fR, fG, fB := mr[xr], mg[xr], mb[xr]
 		hR, hG, hB := dr[x], dg[x], db[x]
-		mn4R, mn4G, mn4B := min(min(bR, dR), min(fR, hR)), min(min(bG, dG), min(fG, hG)), min(min(bB, dB), min(fB, hB))
-		mx4R, mx4G, mx4B := max(max(bR, dR), max(fR, hR)), max(max(bG, dG), max(fG, hG)), max(max(bB, dB), max(fB, hB))
-		hitMinR := min(mn4R, eR) * (1 / (4 * mx4R))
-		hitMinG := min(mn4G, eG) * (1 / (4 * mx4G))
-		hitMinB := min(mn4B, eB) * (1 / (4 * mx4B))
-		hitMaxR := (1 - max(mx4R, eR)) * (1 / (4*mn4R - 4))
-		hitMaxG := (1 - max(mx4G, eG)) * (1 / (4*mn4G - 4))
-		hitMaxB := (1 - max(mx4B, eB)) * (1 / (4*mn4B - 4))
+		mn4R, mn4G, mn4B := fmin(fmin(bR, dR), fmin(fR, hR)), fmin(fmin(bG, dG), fmin(fG, hG)), fmin(fmin(bB, dB), fmin(fB, hB))
+		mx4R, mx4G, mx4B := fmax(fmax(bR, dR), fmax(fR, hR)), fmax(fmax(bG, dG), fmax(fG, hG)), fmax(fmax(bB, dB), fmax(fB, hB))
+		hitMinR := fmin(mn4R, eR) * (1 / (4 * mx4R))
+		hitMinG := fmin(mn4G, eG) * (1 / (4 * mx4G))
+		hitMinB := fmin(mn4B, eB) * (1 / (4 * mx4B))
+		hitMaxR := (1 - fmax(mx4R, eR)) * (1 / (4*mn4R - 4))
+		hitMaxG := (1 - fmax(mx4G, eG)) * (1 / (4*mn4G - 4))
+		hitMaxB := (1 - fmax(mx4B, eB)) * (1 / (4*mn4B - 4))
 		lobeR := nmax(-hitMinR, hitMaxR)
 		lobeG := nmax(-hitMinG, hitMaxG)
 		lobeB := nmax(-hitMinB, hitMaxB)
-		lobe := nmax(-rcasLimit, min(nmax(nmax(lobeR, lobeG), lobeB), 0)) * sharp
+		lobe := nmax(-rcasLimit, fmin(nmax(nmax(lobeR, lobeG), lobeB), 0)) * sharp
 		rcp := rcpMed(4*lobe + 1)
 		outR[x] = (lobe*bR + lobe*dR + lobe*hR + lobe*fR + eR) * rcp
 		outG[x] = (lobe*bG + lobe*dG + lobe*hG + lobe*fG + eG) * rcp
 		outB[x] = (lobe*bB + lobe*dB + lobe*hB + lobe*fB + eB) * rcp
 	}
+}
+
+// The row kernels: scalar here, replaced by the vector ones at init under
+// GOEXPERIMENT=simd (easu_simd.go) when the hardware vector fits.
+var (
+	easuRowFn = easuRowScalar
+	rcasRowFn = rcasRowScalar
+)
+
+func easuRowScalar(p *planes, ax axis, fy int, py float32, ow int, dr, dg, db []float32) {
+	for ox := 0; ox < ow; ox++ {
+		dr[ox], dg[ox], db[ox] = easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
+	}
+}
+
+func rcasRowScalar(w int, sharp float32, u, m, d, out rowBuf) {
+	rcasRow(w, 0, w, sharp, u.r, u.g, u.b, m.r, m.g, m.b, d.r, d.g, d.b, out.r, out.g, out.b)
 }
 
 // rcasScale converts stops of attenuation to the linear constant
@@ -73,10 +91,7 @@ func run(p *planes, ow, oh int, sharp float32, emit func(y int, r, g, b, a []flo
 		alpha = make([]float32, ow)
 	}
 	easuRow := func(oy int, dst rowBuf) {
-		fy, py := int(ay.fp[oy]), ay.pp[oy]
-		for ox := 0; ox < ow; ox++ {
-			dst.r[ox], dst.g[ox], dst.b[ox] = easuPixel(p, p.at(int(ax.fp[ox]), fy), ax.pp[ox], py)
-		}
+		easuRowFn(p, ax, int(ay.fp[oy]), ay.pp[oy], ow, dst.r, dst.g, dst.b)
 	}
 	// Bilinear alpha at the same sample position as the colour.
 	alphaFor := func(oy int) []float32 {
@@ -112,7 +127,7 @@ func run(p *planes, ow, oh int, sharp float32, emit func(y int, r, g, b, a []flo
 			easuRow(computed, ring[computed%3])
 		}
 		u, m, d := ring[max(oy-1, 0)%3], ring[oy%3], ring[min(oy+1, oh-1)%3]
-		rcasRow(ow, k, u.r, u.g, u.b, m.r, m.g, m.b, d.r, d.g, d.b, out.r, out.g, out.b)
+		rcasRowFn(ow, k, u, m, d, out)
 		emit(oy, out.r, out.g, out.b, alphaFor(oy))
 	}
 }
