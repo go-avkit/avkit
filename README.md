@@ -1453,14 +1453,21 @@ comparison favours ffmpeg:
 
 | Threads | `upscale` FSR EASU+RCAS | ffmpeg lanczos |
 |---------|-------------------------|----------------|
-| 1       | 26.2 (core 9)           | 2.8 (core 9)   |
-| 2       | 13.2                    |                |
-| 4       | 6.9                     |                |
-| 8       | 4.3 to 4.6              | 0.20           |
-| 16      | 3.5 to 3.6              | 0.20           |
+| 1       | 28.7 to 29.3 (core 9)   | 2.8 (core 9)   |
+| 2       | 14.5                    |                |
+| 4       | 7.5                     |                |
+| 8       | 5.4                     | 0.20           |
+| 16      | 3.6                     | 0.20           |
 
 The `upscale` column is elapsed time per frame throughout (`go test -bench`,
-25.8 with one worker when not pinned). For ffmpeg, one thread is user CPU time
+28.7 with one worker when not pinned; with several workers, the best two of
+three runs, the third having been disturbed by another load). These are
+measured at the merged code. A first version of this table said 26.2 on one
+core: that was measured before the position of an output pixel was computed in
+integers, a correction which costs 10 % on the same core for a reason we have
+not established, the per-pixel code being unchanged. With several workers
+`-benchmem` reports 0 allocs/op and between 1 and 522 B/op, that is an
+allocation every few frames, whose origin has not been traced either. For ffmpeg, one thread is user CPU time
 on a pinned core; several threads are elapsed time (`-threads 0 -filter_threads
 N` and swscale `threads=N`), a difference of two runs of about 0.1 s over 300
 frames, so 0.20 is an order of magnitude, not a precise figure. Runs on several
@@ -1470,15 +1477,15 @@ agrees with the vector one within `ErrorBound`, was 242 at v0.24.0. This release
 resolves the taps once per output row, factors the rotation out of the twelve
 tap offsets and vectorises the luma and the last pixels of an RCAS row.
 
-FSR remains 9.4 times slower than ffmpeg's lanczos on one core and about 17
+FSR remains 10.4 times slower than ffmpeg's lanczos on one core and about 18
 times on sixteen threads. We do not expect that gap to close on a CPU: a
 separable filter applies fixed taps along each axis, where EASU computes for
 every output pixel an edge direction from twelve taps, then twelve rotated,
 anisotropic weights and a division. A 16-bit integer or half-float path was
 considered and not built: by our reasoning, not by measurement, it cannot hold
 `ErrorBound` = 2e-4, a 16-bit half-float carrying 11 significant bits. With 16
-workers a 1080p frame takes 3.5 ms, which fits a 60 Hz frame (16.7 ms); on one
-core it does not. Scaling is 7.4 times at 16 workers and 6 times at 8; where the
+workers a 1080p frame takes 3.6 ms, which fits a 60 Hz frame (16.7 ms); on one
+core it does not. Scaling is 8 times at 16 workers and 5.3 times at 8; where the
 rest goes has not been profiled.
 
 Reproduce both tables with `tools/fsrbench` (its own module; needs `ffmpeg` on the
