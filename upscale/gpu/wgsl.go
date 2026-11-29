@@ -7,8 +7,13 @@ package gpu
 // emitter marks every float operation NoContraction, so a driver cannot fuse
 // or reassociate what the port orders by hand.
 //
-// All four buffers are declared for both entry points (the pipelines bind the
-// same four), and the only subset constructs used are the ones docs/SPIRV.md
+// The 8-bit samples are converted by a table of the 256 values float32(i)/255
+// (binding 4), filled on the host: a GPU's float division is not correctly
+// rounded (Vulkan allows 2.5 ulp), and EASU turns one ulp of a luma into a
+// visible difference where two lumas are nearly equal.
+//
+// All five buffers are declared for both entry points (the pipelines bind the
+// same five), and the only subset constructs used are the ones docs/SPIRV.md
 // of go-gfx/wgsl lists: no local arrays, no vector comparisons, no pointers.
 const wgslSource = `
 struct P {
@@ -22,6 +27,7 @@ struct P {
 @group(0) @binding(1) var<storage, read_write> mid: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> dst: array<u32>;
 @group(0) @binding(3) var<uniform> p: P;
+@group(0) @binding(4) var<storage, read> lut: array<f32>;
 
 fn rcpLo(a: f32) -> f32 { return bitcast<f32>(0x7ef07ebbu - bitcast<u32>(a)); }
 fn rsqLo(a: f32) -> f32 { return bitcast<f32>(0x5f347d74u - (bitcast<u32>(a) >> 1u)); }
@@ -35,7 +41,7 @@ fn load(x: i32, y: i32) -> vec3<f32> {
 	let cx = clamp(x, 0, i32(p.sw) - 1);
 	let cy = clamp(y, 0, i32(p.sh) - 1);
 	let v = src[u32(cy) * p.sw + u32(cx)];
-	return vec3<f32>(f32(v & 255u), f32((v >> 8u) & 255u), f32((v >> 16u) & 255u)) / 255.0;
+	return vec3<f32>(lut[v & 255u], lut[(v >> 8u) & 255u], lut[(v >> 16u) & 255u]);
 }
 
 fn luma(c: vec3<f32>) -> f32 { return c.z * 0.5 + (c.x * 0.5 + c.y); }

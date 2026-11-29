@@ -170,6 +170,12 @@ func (s *Scaler) prepare(ow, oh int, src image.Image, floatOut bool) error {
 		s.sw, s.sh, s.ow, s.oh, s.floatOut, s.set = sw, sh, ow, oh, floatOut, true
 	}
 	pack(s.b.src(), src, sw, sh)
+	p := s.params(sw, sh, ow, oh, floatOut)
+	return s.b.run(&p)
+}
+
+// params is the constant block of a frame of this geometry.
+func (s *Scaler) params(sw, sh, ow, oh int, floatOut bool) params {
 	p := params{SW: uint32(sw), SH: uint32(sh), OW: uint32(ow), OH: uint32(oh), K: 1}
 	p.SX, p.OX = axis(sw, ow)
 	p.SY, p.OY = axis(sh, oh)
@@ -180,7 +186,7 @@ func (s *Scaler) prepare(ow, oh int, src image.Image, floatOut bool) error {
 	if floatOut {
 		p.Mode = 1
 	}
-	return s.b.run(&p)
+	return p
 }
 
 // axis is FsrEasuCon for one axis: output sample i is at i*scale+off.
@@ -269,6 +275,11 @@ func clip8(v int32) uint8 {
 // paramBytes views p as its 48 bytes.
 func paramBytes(p *params) []byte {
 	return unsafe.Slice((*byte)(unsafe.Pointer(p)), unsafe.Sizeof(*p))
+}
+
+// floatBytes views f as its bytes.
+func floatBytes(f []float32) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(f))), 4*len(f))
 }
 
 // floatsOf views b (four-byte aligned) as float32s.

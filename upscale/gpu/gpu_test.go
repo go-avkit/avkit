@@ -120,9 +120,8 @@ func TestOracle(t *testing.T) {
 							if bad <= 8 {
 								t.Logf("%s %v stops=%v px %d ch %d: got %v want %v", kind, sz, stop, i, q, got[4*i+q], want.Pix[i][q])
 							}
-						} else if d > worst {
-							worst = d
 						}
+						worst = math.Max(worst, d)
 					}
 				}
 			}
