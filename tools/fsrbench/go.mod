@@ -3,7 +3,7 @@ module github.com/go-avkit/avkit/tools/fsrbench
 go 1.27.4
 
 require (
-	github.com/go-avkit/avkit v0.21.0
+	github.com/go-avkit/avkit v0.25.1
 	github.com/spf13/cobra v1.10.2
 )
 
